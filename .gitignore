@@ -2,6 +2,9 @@
 kentik-mcp
 /kentik-mcp
 
+# docs
+kentik_api_docs
+
 # IDE
 .idea/
 .vscode/mcp.json
