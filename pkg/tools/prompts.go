@@ -205,7 +205,9 @@ func (a promptArgs) pastTime(key string, def, now time.Time, minAge time.Duratio
 	if t.IsZero() {
 		return def, nil
 	}
-	if t.After(now) {
+	// t and now are to the minute, so check the seconds as well.
+	raw, _ := optionalString(a.CallToolRequest, key)
+	if exact, err := time.Parse(time.RFC3339, raw); t.After(now) || err == nil && exact.After(time.Now()) {
 		return time.Time{}, fmt.Errorf("%s is in the future", key)
 	}
 	if now.Sub(t) < minAge {

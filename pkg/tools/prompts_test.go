@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -405,8 +406,6 @@ func TestPromptArguments(t *testing.T) {
 	for since, want := range map[string]string{
 		future: "since is in the future",
 		old:    "since must be within the last 30 days",
-		// In this minute, unless the next one just began.
-		time.Now().UTC().Format(time.RFC3339): "since must be at least 1 minute ago",
 	} {
 		_, err := getPrompt(t, c, "check_bgp_prefix", map[string]string{"prefix": "192.0.2.0/24", "since": since})
 		if err == nil || !errors.Is(err, mcp.ErrInvalidParams) || !strings.Contains(err.Error(), want) {
@@ -416,6 +415,35 @@ func TestPromptArguments(t *testing.T) {
 	// The oldest times that are allowed.
 	mustGetPrompt(t, c, "check_bgp_prefix", map[string]string{"prefix": "192.0.2.0/24", "since": time.Now().UTC().AddDate(0, 0, -29).Format(time.RFC3339)})
 	mustGetPrompt(t, c, "investigate_traffic_change", map[string]string{"time": time.Now().UTC().AddDate(0, 0, -29).Format(time.RFC3339)})
+}
+
+// TestPromptRecentTime checks times of the last minute with a fake clock, as
+// the minute must not change during the test.
+func TestPromptRecentTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(10*time.Second - time.Duration(time.Now().UnixNano())%time.Minute)
+		now := time.Now().UTC()
+		if now.Second() != 10 {
+			t.Fatalf("now is %v", now)
+		}
+		c := connect(t)
+		for d, want := range map[time.Duration]string{
+			30 * time.Second:  "since is in the future",
+			0:                 "since must be at least 1 minute ago",
+			-5 * time.Second:  "since must be at least 1 minute ago",
+			-11 * time.Second: "", // in the minute before
+			-65 * time.Second: "",
+		} {
+			since := now.Add(d).Format(time.RFC3339)
+			_, err := getPrompt(t, c, "check_bgp_prefix", map[string]string{"prefix": "192.0.2.0/24", "since": since})
+			switch {
+			case want == "" && err != nil:
+				t.Errorf("since %s: %v", since, err)
+			case want != "" && (err == nil || !errors.Is(err, mcp.ErrInvalidParams) || !strings.Contains(err.Error(), want)):
+				t.Errorf("since %s: error %v, want %s", since, err, want)
+			}
+		}
+	})
 }
 
 // TestPromptInjection checks that arguments stay within their quotes, and
