@@ -38,7 +38,7 @@ func makeListSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetSiteHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		siteID, err := request.RequireString("site_id")
+		siteID, err := requireID(request, "site_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

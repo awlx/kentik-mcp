@@ -46,7 +46,7 @@ func registerTopTalkersTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
 		rankBy, err := request.RequireString("rank_by")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -84,8 +84,6 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if lm, err := request.RequireFloat("limit"); err == nil {
 			limit = lm
 		}
-
-		resolvedDevices := resolveDeviceShortcuts(client, request)
 
 		outsort := "avg_bits_per_sec"
 		if metricStr == "fps" {
@@ -131,5 +129,5 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 		summary := summarizeQueryResults(data, query)
 		return mcp.NewToolResultText(fmt.Sprintf("## Top Talkers by %s (%s)\n\n%s", rankBy, metricStr, summary)), nil
-	}
+	})
 }

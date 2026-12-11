@@ -40,7 +40,7 @@ func makeListLabelsHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetLabelHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		labelID, err := request.RequireString("label_id")
+		labelID, err := requireID(request, "label_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

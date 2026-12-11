@@ -2,7 +2,9 @@ package tools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,6 +22,7 @@ const (
 	interfacesURL = "GET " + grpcHost + "/interface/v202108alpha1/interfaces"
 	labelsURL     = "GET " + grpcHost + "/label/v202210/labels"
 	alertsURL     = "POST " + grpcHost + "/v202505/alerts"
+	policiesURL   = "POST " + grpcHost + "/v202505/policies/list"
 	topXURL       = "POST https://api.kentik.com/api/v5/query/topXdata"
 	queryURL      = "POST https://api.kentik.com/api/v5/query/url"
 
@@ -78,14 +81,15 @@ func (f *fakeKentik) call(t *testing.T, tool string, args map[string]any) *mcp.C
 
 func text(t *testing.T, res *mcp.CallToolResult) string {
 	t.Helper()
-	if len(res.Content) != 1 {
-		t.Fatalf("got %d content items, want 1", len(res.Content))
+	var parts []string
+	for _, c := range res.Content {
+		tc, ok := c.(mcp.TextContent)
+		if !ok {
+			t.Fatalf("unexpected content %T", c)
+		}
+		parts = append(parts, tc.Text)
 	}
-	tc, ok := res.Content[0].(mcp.TextContent)
-	if !ok {
-		t.Fatalf("unexpected content %T", res.Content[0])
-	}
-	return tc.Text
+	return strings.Join(parts, "\n")
 }
 
 func TestRequests(t *testing.T) {
@@ -100,7 +104,7 @@ func TestRequests(t *testing.T) {
 		{"kentik_search_devices", nil, []string{devicesURL}},
 		{"kentik_get_device", map[string]any{"device_id": "1"}, []string{devicesURL + "/1"}},
 		{"kentik_get_device", map[string]any{"device_id": "1/../2"}, []string{devicesURL + "/1%2F..%2F2"}},
-		{"kentik_list_interfaces", map[string]any{"device_id": "1"}, []string{interfacesURL + "?filters.deviceIds=1"}},
+		{"kentik_list_interfaces", map[string]any{"device_id": "1"}, []string{interfacesURL + "?filters.deviceIds=1", devicesURL + "/1"}},
 		{"kentik_list_all_interfaces", nil, []string{devicesURL, interfacesURL}},
 		{"kentik_get_interface", map[string]any{"device_id": "1", "interface_id": "9"}, []string{interfacesURL + "/9"}},
 		{"kentik_list_labels", nil, []string{labelsURL}},
@@ -111,6 +115,8 @@ func TestRequests(t *testing.T) {
 		{"kentik_get_user", map[string]any{"user_id": "5"}, []string{"GET " + grpcHost + "/user/v202211/users/5"}},
 		{"kentik_list_tags", nil, []string{"GET " + grpcHost + "/flow_tag/v202404alpha1/tag"}},
 		{"kentik_get_tag", map[string]any{"tag_id": "5"}, []string{"GET " + grpcHost + "/flow_tag/v202404alpha1/tag/5"}},
+		{"kentik_get_synthetic_test", map[string]any{"test_id": "../x"}, []string{"GET " + grpcHost + "/synthetics/v202309/tests/..%2Fx"}},
+		{"kentik_get_synthetic_agent", map[string]any{"agent_id": "../x"}, []string{"GET " + grpcHost + "/synthetics/v202309/agents/..%2Fx"}},
 		{"kentik_list_alerts", nil, []string{alertsURL}},
 
 		// Flow queries have no V6 API.
@@ -207,41 +213,233 @@ func TestGetLabel(t *testing.T) {
 	}
 }
 
+func TestInvalidIDs(t *testing.T) {
+	for _, id := range []string{"", " ", ".", ".."} {
+		for tool, arg := range map[string]string{
+			"kentik_list_interfaces": "device_id", "kentik_get_device": "device_id",
+			"kentik_get_site": "site_id", "kentik_get_synthetic_test": "test_id",
+		} {
+			f := &fakeKentik{}
+			if res := f.call(t, tool, map[string]any{arg: id}); !res.IsError || len(f.requests) != 0 {
+				t.Errorf("%s accepted %q: %v", tool, id, f.requests)
+			}
+		}
+	}
+}
+
+func TestListInterfacesUnknownDevice(t *testing.T) {
+	f := &fakeKentik{responses: map[string]string{interfacesURL + "?filters.deviceIds=99": `{"interfaces":[]}`}}
+	if res := f.call(t, "kentik_list_interfaces", map[string]any{"device_id": "99"}); !res.IsError {
+		t.Error("no error for unknown device")
+	}
+}
+
+func TestSearchInactiveDevices(t *testing.T) {
+	f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON}}
+	if got := text(t, f.call(t, "kentik_search_devices", map[string]any{"active_only": false})); !strings.Contains(got, "old1") {
+		t.Errorf("inactive device missing:\n%s", got)
+	}
+}
+
+// TestUnresolvedDevices checks that no tool queries all devices when its site
+// or label cannot be resolved.
+func TestUnresolvedDevices(t *testing.T) {
+	tools := map[string]map[string]any{
+		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_compare":          {"dimension": "AS_dst"},
+		"kentik_query_toptalkers":       {"rank_by": "dst_ip"},
+		"kentik_capacity_plan":          {},
+		"kentik_get_interface_counters": {},
+	}
+	for name, responses := range map[string]map[string]string{
+		"no match":   {devicesURL: devicesJSON, topXURL: `{}`},
+		"API failed": {topXURL: `{}`},
+	} {
+		for tool, args := range tools {
+			for _, param := range []string{"site_name", "device_label"} {
+				f := &fakeKentik{responses: responses}
+				args := maps.Clone(args)
+				args[param] = "typo"
+				res := f.call(t, tool, args)
+				if !res.IsError || slices.Contains(f.requests, topXURL) {
+					t.Errorf("%s: %s with bad %s ran a query", name, tool, param)
+				}
+			}
+		}
+	}
+}
+
+func TestIncompleteWarnings(t *testing.T) {
+	devices := strings.TrimSuffix(devicesJSON, "}") + `,"invalidCount":2}`
+	f := &fakeKentik{responses: map[string]string{
+		devicesURL: devices, interfacesURL: `{"interfaces":[],"invalidCount":3}`, topXURL: `{}`,
+	}}
+	for tool, args := range map[string]map[string]any{
+		"kentik_search_devices":      nil,
+		"kentik_list_all_interfaces": nil,
+		"kentik_query_toptalkers":    {"rank_by": "dst_ip", "site_name": "ams"},
+		"kentik_compare_sites":       {"sites": "AMS", "dimension": "AS_dst"},
+	} {
+		if got := text(t, f.call(t, tool, args)); !strings.Contains(got, "could not return 2 devices") {
+			t.Errorf("%s: no warning:\n%s", tool, got)
+		}
+	}
+	if got := text(t, f.call(t, "kentik_list_all_interfaces", nil)); !strings.Contains(got, "could not return 3 interfaces") {
+		t.Errorf("no warning about interfaces:\n%s", got)
+	}
+}
+
 func TestListAlerts(t *testing.T) {
-	f := &fakeKentik{responses: map[string]string{alertsURL: `{"pagination":{"hasMoreResults":false},"alerts":[
-		{"id":"a","source":{"policyType":"POLICY_TYPE_PROTECT","id":"42"},"state":"ALERT_STATE_ACTIVE","severity":"SEVERITY_MAJOR",
-		 "acknowledgement":{"state":"ALERT_ACKNOWLEDGEMENT_REQUIRED"},"startTimeAt":"2026-01-02T03:04:05Z",
-		 "flow":{"alertKeyDetails":{"IP_dst":{"extendedValue":"192.0.2.9"}}}},
-		{"id":"b","source":{"policyType":"POLICY_TYPE_NMS","id":"43"},"state":"ALERT_STATE_CLEAR","severity":"SEVERITY_MINOR",
-		 "nms":{"groupKey":{"device_id":"1","ifindex":"7"}}}]}`}}
+	f := &fakeKentik{responses: map[string]string{
+		alertsURL: `{"pagination":{"hasMoreResults":false},"alerts":[
+			{"id":"a","source":{"policyType":"POLICY_TYPE_PROTECT","id":"42"},"state":"ALERT_STATE_ACTIVE","severity":"SEVERITY_MAJOR",
+			 "acknowledgement":{"state":"ALERT_ACKNOWLEDGEMENT_REQUIRED"},"startTimeAt":"2026-01-02T03:04:05Z",
+			 "flow":{"alertKeyDetails":{
+				"InterfaceID_src":{"device":{"name":"edge1"},"interface":{"description":"uplink"}},
+				"IP_dst":{"extendedValue":"192.0.2.9"},"Port_dst":{}}}},
+			{"id":"b","source":{"policyType":"POLICY_TYPE_DEVICE","id":"43"},"state":"ALERT_STATE_CLEAR","severity":"SEVERITY_MINOR",
+			 "nms":{"groupKey":{"device_id":"1","ifindex":"7"}}},
+			{"id":"odd","state":7}]}`,
+		policiesURL: `{"policies":[{"source":{"policyType":"POLICY_TYPE_PROTECT","id":"42"},"name":"UDP | flood"}]}`,
+	}}
 	got := text(t, f.call(t, "kentik_list_alerts", map[string]any{"status": "ackReq"}))
 	for _, want := range []string{
-		"| protect 42 | active (ackReq) | major | 2026-01-02T03:04:05Z | IP_dst=192.0.2.9 |",
-		"| nms 43 | clear | minor |  | device_id=1, ifindex=7 |",
+		`| UDP \| flood (protect 42) | active (ackReq) | major | 2026-01-02T03:04:05Z | IP_dst=192.0.2.9, InterfaceID_src=edge1 / uplink, Port_dst |`,
+		"| device 43 | clear | minor |  | device_id=1, ifindex=7 |",
+		"| unrecognized alert, see raw JSON |",
+		`"id": "odd"`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-
+	if strings.Contains(got, `"id": "a"`) {
+		t.Error("raw JSON included without being asked for")
+	}
 	if want := `"ackStates":["ALERT_ACKNOWLEDGEMENT_REQUIRED"]`; !strings.Contains(f.bodies[0], want) {
 		t.Errorf("missing %s in request: %s", want, f.bodies[0])
 	}
-	if res := f.call(t, "kentik_list_alerts", map[string]any{"status": "bogus"}); !res.IsError {
-		t.Error("no error for unknown status")
+	if want := `"sources":[{"policyType":"POLICY_TYPE_PROTECT","id":"42"},{"policyType":"POLICY_TYPE_DEVICE","id":"43"}]`; !strings.Contains(f.bodies[1], want) {
+		t.Errorf("missing %s in request: %s", want, f.bodies[1])
+	}
+
+	if got := text(t, f.call(t, "kentik_list_alerts", map[string]any{"include_raw": true})); !strings.Contains(got, `"id": "a"`) || strings.Count(got, `"id": "odd"`) != 1 {
+		t.Errorf("raw JSON is not each alert once:\n%s", got)
+	}
+
+	delete(f.responses, policiesURL)
+	if got := text(t, f.call(t, "kentik_list_alerts", nil)); !strings.Contains(got, "Policy names are unavailable") || !strings.Contains(got, "| protect 42 |") {
+		t.Errorf("no fallback without policy names:\n%s", got)
+	}
+
+	for _, args := range []map[string]any{{"status": "bogus"}, {"limit": 0}, {"limit": 1001}} {
+		if res := f.call(t, "kentik_list_alerts", args); !res.IsError {
+			t.Errorf("no error for %v", args)
+		}
 	}
 }
 
-// TestListAlertsPaging checks that full pages are followed up to a limit.
-func TestListAlertsPaging(t *testing.T) {
-	page := `{"alerts":[{}` + strings.Repeat(",{}", 99) + `]}`
-	f := &fakeKentik{responses: map[string]string{alertsURL: page}}
-	got := text(t, f.call(t, "kentik_list_alerts", nil))
-	if len(f.requests) != 10 || !strings.Contains(f.bodies[9], `"offset":900`) {
-		t.Errorf("got %d requests, want 10", len(f.requests))
+// alertPages serves a list of alerts, a page at a time.
+type alertPages struct {
+	ids        []string
+	pageSize   int
+	pagination func(end, total int) string
+	afterPage  func(p *alertPages)
+	failFrom   int // page to start failing at, if not 0
+	requests   int
+}
+
+func (p *alertPages) RoundTrip(r *http.Request) (*http.Response, error) {
+	var req struct {
+		Pagination struct{ Offset int }
 	}
-	if !strings.Contains(got, "Only the 1000 most recent alerts are shown") {
-		t.Error("truncation not reported")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	p.requests++
+	status, body := http.StatusOK, "{}"
+	if p.failFrom != 0 && p.requests >= p.failFrom {
+		status = http.StatusTooManyRequests
+	} else {
+		start := min(req.Pagination.Offset, len(p.ids))
+		end := min(start+p.pageSize, len(p.ids))
+		var alerts []string
+		for _, id := range p.ids[start:end] {
+			alerts = append(alerts, fmt.Sprintf(`{"id":%q,"flow":{"alertKeyDetails":{"key-%s-":{}}}}`, id, id))
+		}
+		body = fmt.Sprintf(`{"pagination":%s,"alerts":[%s]}`, p.pagination(end, len(p.ids)), strings.Join(alerts, ","))
+		if p.afterPage != nil {
+			p.afterPage(p)
+		}
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+func TestListAlertsPaging(t *testing.T) {
+	none := func(end, total int) string { return `{}` }
+	hasMore := func(end, total int) string { return fmt.Sprintf(`{"hasMoreResults":%t}`, end < total) }
+	total := func(end, total int) string { return fmt.Sprintf(`{"totalCount":"%d"}`, total) }
+	tests := []struct {
+		name                string
+		alerts              int
+		pageSize            int
+		limit               int
+		pagination          func(end, total int) string
+		failFrom            int
+		dropAfterFirst      bool
+		want                int
+		wantMore, wantError bool
+	}{
+		{name: "has more", alerts: 250, pageSize: 100, limit: 1000, pagination: hasMore, want: 250},
+		{name: "total count", alerts: 250, pageSize: 100, limit: 1000, pagination: total, want: 250},
+		{name: "no pagination info", alerts: 250, pageSize: 100, limit: 1000, pagination: none, want: 250},
+		{name: "exact pages without info", alerts: 100, pageSize: 100, limit: 1000, pagination: none, want: 100},
+		{name: "short pages", alerts: 120, pageSize: 50, limit: 1000, pagination: hasMore, want: 120},
+		{name: "exactly the limit", alerts: 100, pageSize: 100, limit: 100, pagination: hasMore, want: 100},
+		{name: "over the limit", alerts: 101, pageSize: 100, limit: 100, pagination: hasMore, want: 100, wantMore: true},
+		{name: "small limit", alerts: 50, pageSize: 100, limit: 5, pagination: hasMore, want: 5, wantMore: true},
+		{name: "maximum", alerts: 1000, pageSize: 100, limit: 1000, pagination: hasMore, want: 1000},
+		{name: "too many short pages", alerts: 1000, pageSize: 20, limit: 1000, pagination: hasMore, want: 130, wantMore: true},
+		{name: "later page fails", alerts: 250, pageSize: 100, limit: 1000, pagination: hasMore, failFrom: 2, want: 100, wantError: true},
+		{name: "alerts clear while paging", alerts: 250, pageSize: 100, limit: 1000, pagination: hasMore, dropAfterFirst: true, want: 250},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &alertPages{pageSize: tt.pageSize, pagination: tt.pagination, failFrom: tt.failFrom}
+			for i := range tt.alerts {
+				p.ids = append(p.ids, fmt.Sprint(i))
+			}
+			if tt.dropAfterFirst {
+				p.afterPage = func(p *alertPages) {
+					if p.requests == 1 {
+						p.ids = p.ids[5:]
+					}
+				}
+			}
+			c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}})
+			var req mcp.CallToolRequest
+			req.Params.Name = "kentik_list_alerts"
+			req.Params.Arguments = map[string]any{"limit": tt.limit}
+			res, err := c.CallTool(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := text(t, res)
+			if !strings.Contains(got, fmt.Sprintf("## Alerts (%d)", tt.want)) {
+				t.Errorf("want %d alerts, got:\n%.200s", tt.want, got)
+			}
+			for i := range tt.want {
+				if n := strings.Count(got, fmt.Sprintf("key-%d-", i)); n != 1 {
+					t.Errorf("alert %d shown %d times", i, n)
+				}
+			}
+			if more := strings.Contains(got, "There are more alerts"); more != tt.wantMore {
+				t.Errorf("more alerts reported: %t, want %t", more, tt.wantMore)
+			}
+			if failed := strings.Contains(got, "some alerts are missing"); failed != tt.wantError {
+				t.Errorf("missing alerts reported: %t, want %t", failed, tt.wantError)
+			}
+		})
 	}
 }
 

@@ -81,10 +81,13 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Resolve devices for this site
-			devNames, resolveErr := resolveDevicesBySite(client, site)
+			devNames, warning, resolveErr := resolveDevicesBySite(client, site)
 			if resolveErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Error: %v\n\n", site, resolveErr))
 				continue
+			}
+			if warning != "" {
+				sb.WriteString(warning + "\n\n")
 			}
 			if len(devNames) == 0 {
 				sb.WriteString(fmt.Sprintf("### %s — No active devices found\n\n", site))

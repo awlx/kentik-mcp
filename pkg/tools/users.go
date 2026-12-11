@@ -38,7 +38,7 @@ func makeListUsersHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetUserHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		userID, err := request.RequireString("user_id")
+		userID, err := requireID(request, "user_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

@@ -342,9 +342,7 @@ func buildFilters(request mcp.CallToolRequest) map[string]interface{} {
 }
 
 func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		resolvedDevices := resolveDeviceShortcuts(client, request)
-
+	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
 		query, err := buildQueryObject(request)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -373,69 +371,76 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 		summary := summarizeQueryResults(data, query)
 		return mcp.NewToolResultText(summary), nil
+	})
+}
+
+// withDeviceShortcuts resolves the site_name or device_label argument, if any,
+// to comma-separated device names for h. It fails if no devices match, as h
+// would otherwise query all devices.
+func withDeviceShortcuts(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		key, resolve := "site_name", resolveDevicesBySite
+		value, _ := request.RequireString(key)
+		if value == "" {
+			key, resolve = "device_label", resolveDevicesByLabel
+			value, _ = request.RequireString(key)
+		}
+		if value == "" {
+			return h(ctx, request, "")
+		}
+
+		names, warning, err := resolve(client, value)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to resolve %s: %v", key, err)), nil
+		}
+		if len(names) == 0 {
+			return addWarning(mcp.NewToolResultError(fmt.Sprintf("No active devices match %s '%s'", key, value)), warning), nil
+		}
+		res, err := h(ctx, request, strings.Join(names, ","))
+		if err != nil {
+			return nil, err
+		}
+		return addWarning(res, warning), nil
 	}
 }
 
-// resolveDeviceShortcuts resolves site_name or device_label to device names.
-func resolveDeviceShortcuts(client *kentik.Client, request mcp.CallToolRequest) string {
-	if siteName, err := request.RequireString("site_name"); err == nil && siteName != "" {
-		names, _ := resolveDevicesBySite(client, siteName)
-		if len(names) > 0 {
-			return strings.Join(names, ",")
-		}
-	}
-	if label, err := request.RequireString("device_label"); err == nil && label != "" {
-		names, _ := resolveDevicesByLabel(client, label)
-		if len(names) > 0 {
-			return strings.Join(names, ",")
-		}
-	}
-	return ""
+// resolveDevicesBySite returns the names of active devices matching the site.
+func resolveDevicesBySite(client *kentik.Client, siteName string) (names []string, warning string, err error) {
+	siteName = strings.ToLower(siteName)
+	return resolveDevices(client, func(d device) bool {
+		return strings.Contains(strings.ToLower(d.Site.Name), siteName)
+	})
 }
 
-// resolveDevicesBySite fetches all devices and returns names matching the site.
-func resolveDevicesBySite(client *kentik.Client, siteName string) ([]string, error) {
-	devices, err := listDevices(client)
+// resolveDevicesByLabel returns the names of active devices matching the label.
+func resolveDevicesByLabel(client *kentik.Client, label string) (names []string, warning string, err error) {
+	label = strings.ToLower(label)
+	return resolveDevices(client, func(d device) bool {
+		for _, l := range d.Labels {
+			if strings.Contains(strings.ToLower(l.Name), label) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func resolveDevices(client *kentik.Client, match func(device) bool) (names []string, warning string, err error) {
+	devices, warning, err := listDevices(client)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	var names []string
-	siteNameLower := strings.ToLower(siteName)
 	for _, d := range devices {
-		if d.active() && strings.Contains(strings.ToLower(d.Site.Name), siteNameLower) {
+		if d.active() && match(d) {
 			names = append(names, d.Name)
 		}
 	}
-	return names, nil
-}
-
-// resolveDevicesByLabel fetches all devices and returns names matching the label.
-func resolveDevicesByLabel(client *kentik.Client, label string) ([]string, error) {
-	devices, err := listDevices(client)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	labelLower := strings.ToLower(label)
-	for _, d := range devices {
-		if !d.active() {
-			continue
-		}
-		for _, l := range d.Labels {
-			if strings.Contains(strings.ToLower(l.Name), labelLower) {
-				names = append(names, d.Name)
-				break
-			}
-		}
-	}
-	return names, nil
+	return names, warning, nil
 }
 
 // makeQueryCompareHandler runs bytes + fps queries and produces a skew table.
 func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		resolvedDevices := resolveDeviceShortcuts(client, request)
-
+	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
 		// Build base query for bytes
 		bytesQuery, err := buildCompareQuery(request, "bytes")
 		if err != nil {
@@ -582,7 +587,7 @@ func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
 			formatRate(totalFps, "fps"), "100.0%", ""))
 
 		return mcp.NewToolResultText(sb.String()), nil
-	}
+	})
 }
 
 func buildCompareQuery(request mcp.CallToolRequest, metric string) (map[string]interface{}, error) {

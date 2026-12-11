@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -86,11 +87,11 @@ func makeListSyntheticTestsHandler(client *kentik.Client) server.ToolHandlerFunc
 
 func makeGetSyntheticTestHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		testID, err := request.RequireString("test_id")
+		testID, err := requireID(request, "test_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", fmt.Sprintf("/synthetics/v202309/tests/%s", testID), nil)
+		data, err := client.V6("GET", "/synthetics/v202309/tests/"+url.PathEscape(testID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic test: %v", err)), nil
 		}
@@ -147,11 +148,11 @@ func makeListSyntheticAgentsHandler(client *kentik.Client) server.ToolHandlerFun
 
 func makeGetSyntheticAgentHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		agentID, err := request.RequireString("agent_id")
+		agentID, err := requireID(request, "agent_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", fmt.Sprintf("/synthetics/v202309/agents/%s", agentID), nil)
+		data, err := client.V6("GET", "/synthetics/v202309/agents/"+url.PathEscape(agentID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic agent: %v", err)), nil
 		}
@@ -161,7 +162,7 @@ func makeGetSyntheticAgentHandler(client *kentik.Client) server.ToolHandlerFunc 
 
 func makeGetSyntheticTraceHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		testID, err := request.RequireString("test_id")
+		testID, err := requireID(request, "test_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

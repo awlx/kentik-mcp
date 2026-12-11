@@ -38,7 +38,7 @@ func makeListTagsHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetTagHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		tagID, err := request.RequireString("tag_id")
+		tagID, err := requireID(request, "tag_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

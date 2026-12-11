@@ -33,19 +33,52 @@ type device struct {
 
 func (d device) active() bool { return d.Status == "V" }
 
-// listDevices fetches all devices, including inactive ones.
-func listDevices(client *kentik.Client) ([]device, error) {
+// listDevices fetches all devices, including inactive ones. The warning is set
+// if Kentik could not return some of them.
+func listDevices(client *kentik.Client) (devices []device, warning string, err error) {
 	data, err := client.V6("GET", devicesPath, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var resp struct {
-		Devices []device `json:"devices"`
+		Devices      []device `json:"devices"`
+		InvalidCount int      `json:"invalidCount"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("parse devices: %w", err)
+		return nil, "", fmt.Errorf("parse devices: %w", err)
 	}
-	return resp.Devices, nil
+	return resp.Devices, incompleteWarning(resp.InvalidCount, "devices"), nil
+}
+
+// incompleteWarning describes the invalidCount of a V6 list response. It is
+// empty if the list is complete.
+func incompleteWarning(invalidCount int, what string) string {
+	if invalidCount == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Warning: Kentik could not return %d %s, so this result is incomplete.", invalidCount, what)
+}
+
+// addWarning appends warning to res, unless it is empty.
+func addWarning(res *mcp.CallToolResult, warning string) *mcp.CallToolResult {
+	if warning != "" {
+		res.Content = append(res.Content, mcp.NewTextContent(warning))
+	}
+	return res
+}
+
+// requireID gets a required argument that identifies a single resource in a
+// request path. It rejects values that would address something else.
+func requireID(request mcp.CallToolRequest, key string) (string, error) {
+	id, err := request.RequireString(key)
+	if err != nil {
+		return "", err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" || id == "." || id == ".." {
+		return "", fmt.Errorf("argument %q is not a valid ID", key)
+	}
+	return id, nil
 }
 
 func registerDeviceTools(s *server.MCPServer, client *kentik.Client) {
@@ -96,7 +129,7 @@ func makeListDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetDeviceHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		deviceID, err := request.RequireString("device_id")
+		deviceID, err := requireID(request, "device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -119,7 +152,7 @@ func formatJSON(data json.RawMessage) string {
 
 func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, err := listDevices(client)
+		devices, warning, err := listDevices(client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
@@ -128,10 +161,7 @@ func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 		siteFilter, _ := request.RequireString("site_filter")
 		typeFilter, _ := request.RequireString("type_filter")
 		labelFilter, _ := request.RequireString("label_filter")
-		activeOnly := true
-		if ao, err := request.RequireString("active_only"); err == nil && ao == "false" {
-			activeOnly = false
-		}
+		activeOnly := request.GetBool("active_only", true)
 
 		nameFilter = strings.ToLower(nameFilter)
 		siteFilter = strings.ToLower(siteFilter)
@@ -205,6 +235,6 @@ func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			result.WriteString(fmt.Sprintf("\nDevice names for query:\n%s\n", strings.Join(deviceNames, ",")))
 		}
 
-		return mcp.NewToolResultText(result.String()), nil
+		return addWarning(mcp.NewToolResultText(result.String()), warning), nil
 	}
 }

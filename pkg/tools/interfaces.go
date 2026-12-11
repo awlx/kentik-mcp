@@ -44,13 +44,25 @@ func registerInterfaceTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		deviceID, err := request.RequireString("device_id")
+		deviceID, err := requireID(request, "device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		data, err := client.V6("GET", interfacesPath+"?filters.deviceIds="+url.QueryEscape(deviceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
+		}
+		var resp struct {
+			Interfaces []json.RawMessage `json:"interfaces"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interfaces: %v", err)), nil
+		}
+		if len(resp.Interfaces) == 0 {
+			// The filter also matches nothing if the device does not exist.
+			if _, err := client.V6("GET", devicesPath+"/"+url.PathEscape(deviceID), nil); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
+			}
 		}
 		return mcp.NewToolResultText(formatJSON(data)), nil
 	}
@@ -64,7 +76,7 @@ type deviceInterfaceResult struct {
 
 func makeListAllInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, err := listDevices(client)
+		devices, warning, err := listDevices(client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
@@ -73,7 +85,8 @@ func makeListAllInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc 
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
 		var resp struct {
-			Interfaces []json.RawMessage `json:"interfaces"`
+			Interfaces   []json.RawMessage `json:"interfaces"`
+			InvalidCount int               `json:"invalidCount"`
 		}
 		if err := json.Unmarshal(data, &resp); err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interfaces: %v", err)), nil
@@ -106,17 +119,18 @@ func makeListAllInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc 
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to marshal results: %v", err)), nil
 		}
-		return mcp.NewToolResultText(formatJSON(output)), nil
+		res := addWarning(mcp.NewToolResultText(formatJSON(output)), warning)
+		return addWarning(res, incompleteWarning(resp.InvalidCount, "interfaces")), nil
 	}
 }
 
 func makeGetInterfaceHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		deviceID, err := request.RequireString("device_id")
+		deviceID, err := requireID(request, "device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		interfaceID, err := request.RequireString("interface_id")
+		interfaceID, err := requireID(request, "interface_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
