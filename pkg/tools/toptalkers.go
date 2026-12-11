@@ -12,6 +12,7 @@ import (
 
 func registerTopTalkersTools(s *server.MCPServer, client *kentik.Client) {
 	topTalkers := mcp.NewTool("kentik_query_toptalkers",
+		withContextName(),
 		mcp.WithDescription("Quick query: find the top talkers (IPs, ASNs, or ports) by traffic volume or flow count. Simplified interface — just specify what you want to rank and the time range. Returns a formatted table with bandwidth and percentage."),
 		mcp.WithString("rank_by",
 			mcp.Required(),

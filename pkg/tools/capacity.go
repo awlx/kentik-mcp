@@ -20,6 +20,7 @@ const capacityPlanPath = "/capacity_plan/v202212/capacity_plan"
 
 func registerCapacityPlanTools(s *server.MCPServer, client *kentik.Client) {
 	capacityPlan := mcp.NewTool("kentik_capacity_plan",
+		withContextName(),
 		mcp.WithDescription("Find links that approach capacity. Shows the utilization of each interface as a percentage of its speed, in both directions, with the busiest first. Works without capacity plans in Kentik; for those, see kentik_list_capacity_plans."),
 		mcp.WithString("device_name",
 			mcp.Description("Comma-delimited device names."),
@@ -83,13 +84,13 @@ func makeGetCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 }
 
 func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
+	return withContext(contextDevices, withRequestedDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		text, err := capacityReport(client, request, devices)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(text), nil
-	})
+	}))
 }
 
 // interfaceID identifies an interface by its device and SNMP IDs.

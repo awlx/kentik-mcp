@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ type QueryContextFile struct {
 
 func registerContextTools(s *server.MCPServer) {
 	saveContext := mcp.NewTool("kentik_save_context",
-		mcp.WithDescription("Save a named query context (device group + filters) for reuse. Contexts are stored in ~/.kentik-mcp-contexts.json. Use context_name on query/compare tools to apply saved parameters."),
+		mcp.WithDescription("Save a named query context (device group + filters) for reuse. Contexts are stored in ~/.kentik-mcp-contexts.json. Pass context_name to the query tools to apply it."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("Unique name for this context. E.g. 'borders', 'external-traffic', 'core-routers'."),
@@ -62,6 +63,12 @@ func registerContextTools(s *server.MCPServer) {
 		),
 		mcp.WithString("dst_as",
 			mcp.Description("Destination AS filter to save."),
+		),
+		mcp.WithString("src_as",
+			mcp.Description("Source AS filter to save."),
+		),
+		mcp.WithString("filters_json",
+			mcp.Description("Raw JSON of complex filters to save, as for kentik_query_data."),
 		),
 	)
 	s.AddTool(saveContext, makeSaveContextHandler())
@@ -109,19 +116,113 @@ func saveContexts(cf *QueryContextFile) error {
 	return os.WriteFile(contextFilePath(), data, 0644)
 }
 
-// GetContext returns a saved context by name, or nil if not found.
-func GetContext(name string) *QueryContext {
+// getContext returns a saved context by name.
+func getContext(name string) (QueryContext, error) {
 	cf, err := loadContexts()
 	if err != nil {
-		return nil
+		return QueryContext{}, fmt.Errorf("failed to load contexts: %w", err)
 	}
-	nameLower := strings.ToLower(name)
+	var names []string
 	for _, c := range cf.Contexts {
-		if strings.ToLower(c.Name) == nameLower {
-			return &c
+		if strings.EqualFold(c.Name, name) {
+			return c, nil
 		}
+		names = append(names, c.Name)
 	}
-	return nil
+	if len(names) == 0 {
+		return QueryContext{}, fmt.Errorf("context '%s' not found, as none are saved", name)
+	}
+	return QueryContext{}, fmt.Errorf("context '%s' not found. Saved contexts: %s", name, strings.Join(names, ", "))
+}
+
+// contextParts are the parts of a context that apply to a tool.
+type contextParts int
+
+const (
+	contextDevices contextParts = 1 << iota
+	contextFilters
+)
+
+// withContextName adds the argument for withContext.
+func withContextName() mcp.ToolOption {
+	return mcp.WithString("context_name",
+		mcp.Description("Apply the devices and filters of a context saved with kentik_save_context. Other arguments override it."),
+	)
+}
+
+// withContext adds the parameters of the saved context that a request names,
+// if any, to its arguments.
+func withContext(parts contextParts, h server.ToolHandlerFunc) server.ToolHandlerFunc {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, err := optionalString(request, "context_name")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if name == "" {
+			return h(ctx, request)
+		}
+		qc, err := getContext(name)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
+		args := maps.Clone(request.GetArguments())
+		given := func(key string) bool {
+			if s, ok := args[key].(string); ok {
+				return strings.TrimSpace(s) != ""
+			}
+			return args[key] != nil
+		}
+		devices := map[string]string{
+			"device_name":  qc.DeviceNames,
+			"site_name":    qc.SiteName,
+			"device_label": qc.DeviceLabel,
+		}
+		// Each of them selects devices, so any overrides them all.
+		overridden := given("device_name") || given("site_name") || given("device_label")
+		filters := map[string]string{
+			"dst_connect_type": qc.DstConnectType,
+			"src_connect_type": qc.SrcConnectType,
+			"port":             qc.Port,
+			"dst_as":           qc.DstAS,
+			"src_as":           qc.SrcAS,
+			"filters_json":     qc.FiltersJSON,
+		}
+		var warnings []string
+		for _, p := range []struct {
+			part    contextParts
+			name    string
+			params  map[string]string
+			ignored bool
+		}{
+			{contextDevices, "devices", devices, overridden},
+			{contextFilters, "filters", filters, false},
+		} {
+			for key, value := range p.params {
+				if value == "" {
+					delete(p.params, key)
+				}
+			}
+			if len(p.params) == 0 || p.ignored {
+				continue
+			}
+			if parts&p.part == 0 {
+				warnings = append(warnings, fmt.Sprintf("Note: the %s of context '%s' were not applied, as this tool does not support them.", p.name, qc.Name))
+				continue
+			}
+			for key, value := range p.params {
+				if !given(key) {
+					args[key] = value
+				}
+			}
+		}
+		request.Params.Arguments = args
+		res, err := h(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return addWarning(res, strings.Join(warnings, "\n")), nil
+	}
 }
 
 func makeSaveContextHandler() server.ToolHandlerFunc {
@@ -131,11 +232,29 @@ func makeSaveContextHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return mcp.NewToolResultError("name is empty"), nil
+		}
+
 		qc := QueryContext{Name: name}
-		qc.Description, _ = request.RequireString("description")
-		qc.DeviceNames, _ = request.RequireString("device_names")
-		qc.SiteName, _ = request.RequireString("site_name")
-		qc.DeviceLabel, _ = request.RequireString("device_label")
+		for key, field := range map[string]*string{
+			"description":  &qc.Description,
+			"device_names": &qc.DeviceNames,
+			"site_name":    &qc.SiteName,
+			"device_label": &qc.DeviceLabel,
+			"filters_json": &qc.FiltersJSON,
+		} {
+			if *field, err = optionalString(request, key); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+		}
+		if _, err := buildFilters(request); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if qc.SrcAS, err = optionalFilter(request, "src_as"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if qc.DstConnectType, err = optionalFilter(request, "dst_connect_type"); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -214,6 +333,12 @@ func makeListContextsHandler() server.ToolHandlerFunc {
 			if c.DstAS != "" {
 				sb.WriteString(fmt.Sprintf("- dst_as: `%s`\n", c.DstAS))
 			}
+			if c.SrcAS != "" {
+				sb.WriteString(fmt.Sprintf("- src_as: `%s`\n", c.SrcAS))
+			}
+			if c.FiltersJSON != "" {
+				sb.WriteString(fmt.Sprintf("- filters_json: `%s`\n", c.FiltersJSON))
+			}
 			sb.WriteString("\n")
 		}
 		return mcp.NewToolResultText(sb.String()), nil
@@ -232,7 +357,7 @@ func makeDeleteContextHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to load contexts: %v", err)), nil
 		}
 
-		nameLower := strings.ToLower(name)
+		nameLower := strings.ToLower(strings.TrimSpace(name))
 		var newContexts []QueryContext
 		found := false
 		for _, c := range cf.Contexts {

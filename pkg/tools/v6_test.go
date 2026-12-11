@@ -662,7 +662,7 @@ func TestListAlertsPaging(t *testing.T) {
 					}
 				}
 			}
-			c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}})
+			c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}, Sleep: func(time.Duration) {}})
 			var req mcp.CallToolRequest
 			req.Params.Name = "kentik_list_alerts"
 			if tt.limit != 0 {

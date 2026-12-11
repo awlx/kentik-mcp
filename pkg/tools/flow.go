@@ -184,6 +184,7 @@ func truncate(s string, n int) string {
 // withQueryFilters adds the arguments that select devices and filter flows.
 func withQueryFilters() mcp.ToolOption {
 	options := []mcp.ToolOption{
+		withContextName(),
 		mcp.WithString("device_name", mcp.Description("Comma-delimited list of device names to query. Default: all active devices.")),
 		mcp.WithString("site_name", mcp.Description("Auto-resolve devices by site name. Overrides device_name.")),
 		mcp.WithString("device_label", mcp.Description("Auto-resolve devices by label. Overrides device_name.")),
