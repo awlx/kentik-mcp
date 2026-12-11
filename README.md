@@ -176,6 +176,20 @@ Once connected, you can ask your LLM things like:
 - "Ask Kentik AI: How are my devices doing?"
 - "Which sites have the most devices?"
 
+## Prompts
+
+The server offers ready-made workflows as MCP prompts. Clients show them in different ways, e.g. as slash commands. All arguments are optional, except for those in bold.
+
+| Prompt | Arguments | Description |
+|--------|-----------|-------------|
+| `investigate_traffic_change` | `time`, `site`, `src_as`, `dst_as`, `prefix` | Find out when a traffic spike or drop started, and why |
+| `capacity_review` | `threshold`, `days`, `site` | Find the links that approach capacity, and how fast they grow |
+| `check_bgp_prefix` | **`prefix`**, `since`, `origin_as` | Check the reachability, origin and paths of a prefix |
+| `peering_review` | `days`, `site` | Find out who transit traffic is exchanged with, and who to peer with |
+| `daily_health_report` | `site`, `threshold` | Report on alerts, capacity, traffic and synthetic tests |
+
+They only read data. Times are in UTC, e.g. `2025-01-31T15:00:00Z`.
+
 ## Saved Contexts
 
 To reuse a set of devices and filters, save it with `kentik_save_context`, and pass its name as `context_name` to the query tools:
