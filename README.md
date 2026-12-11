@@ -44,11 +44,34 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 
 ## Prerequisites
 
-- Go 1.27.5+
 - A Kentik account with API access
 - Your Kentik email and API token (found in User Profile → Authentication)
 
 ## Installation
+
+### Download a binary
+
+Grab the archive for your platform from the [latest release](https://github.com/awlx/kentik-mcp/releases/latest), extract it, and put `kentik-mcp` somewhere on your `PATH`:
+
+| OS | Architecture | Archive |
+|----|--------------|---------|
+| Linux | x86-64 | `kentik-mcp_linux_amd64.tar.gz` |
+| Linux | ARM64 | `kentik-mcp_linux_arm64.tar.gz` |
+| Linux | ARMv7 | `kentik-mcp_linux_armv7.tar.gz` |
+| macOS | Apple Silicon | `kentik-mcp_darwin_arm64.tar.gz` |
+| macOS | Intel | `kentik-mcp_darwin_amd64.tar.gz` |
+| Windows | x86-64 | `kentik-mcp_windows_amd64.zip` |
+| Windows | ARM64 | `kentik-mcp_windows_arm64.zip` |
+| FreeBSD | x86-64 | `kentik-mcp_freebsd_amd64.tar.gz` |
+| FreeBSD | ARM64 | `kentik-mcp_freebsd_arm64.tar.gz` |
+
+`checksums.txt` in the same release holds the SHA-256 checksums.
+
+The macOS binaries are not notarized. If you downloaded one with a browser and macOS blocks it, run `xattr -d com.apple.quarantine kentik-mcp`.
+
+### Install with Go
+
+Requires Go 1.27.5+.
 
 ```bash
 go install github.com/awlx/kentik-mcp@latest
@@ -161,6 +184,20 @@ Kentik applies rate limits per customer. Key limits:
 | Hourly limit | 3,750 | 1,500 |
 
 AI Advisor has additional limits: 4 requests/min for create/update, 60 requests/min for polling.
+
+## Releasing
+
+Every merge to `main` that changes the Go code or its dependencies publishes a release, with release notes generated from the commits. The commit subjects since the last release choose the version:
+
+| Commits since the last release | Version |
+|--------------------------------|---------|
+| `feat!: ...` (any type with `!`) or a `BREAKING CHANGE:` footer | major |
+| `feat: ...` or `Add ...` | minor |
+| Anything else | patch |
+
+To choose the version yourself, run the **Release** workflow from the Actions tab, or push a tag. Tags with a suffix such as `v1.1.0-rc1` become pre-releases.
+
+A new major version also needs the module path in `go.mod` to end in `/v2`, `/v3` and so on. The release fails until it does.
 
 ## License
 

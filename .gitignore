@@ -1,6 +1,7 @@
 # Build output
 kentik-mcp
 /kentik-mcp
+/dist/
 
 # IDE
 .idea/
