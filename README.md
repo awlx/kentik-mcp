@@ -195,7 +195,9 @@ Every merge to `main` that changes the Go code or its dependencies publishes a r
 | `feat: ...` or `Add ...` | minor |
 | Anything else | patch |
 
-To choose the version yourself, run the **Release** workflow from the Actions tab, or push a tag. Tags with a suffix such as `v1.1.0-rc1` become pre-releases.
+To choose the version yourself, label the pull request `release:patch`, `release:minor` or `release:major` before merging it. The label replaces the rules above for that pull request's commits, and forces a release even if no Go code changed. If several pull requests are released together, the biggest change wins.
+
+Don't push version tags by hand: the workflow creates them, and it treats any tag it finds as already released.
 
 A new major version also needs the module path in `go.mod` to end in `/v2`, `/v3` and so on. The release fails until it does.
 

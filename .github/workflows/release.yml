@@ -3,62 +3,52 @@ name: Release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      bump:
-        description: Which part of the version to raise
-        type: choice
-        options: [auto, patch, minor, major]
-        default: auto
 
 permissions:
   contents: read
 
+# GitHub keeps only the newest waiting run. That is safe: a run releases
+# everything since the last release, so it covers the runs it replaced.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   release:
-    # Manual runs release main only.
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write # create the GitHub release and upload the binaries
+      pull-requests: read # read the release labels
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # GoReleaser needs the tags
           persist-credentials: false
       - name: Choose the version
         id: version
         env:
-          BUMP: ${{ inputs.bump || 'auto' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=$(scripts/next-version.sh "$BUMP")
-            # Local only: publishing the release creates the tag on GitHub.
-            if [[ -n $tag ]]; then git tag "$tag"; fi
-          fi
+          tag=$(scripts/next-version.sh)
+          # Local only: publishing the release creates the tag on GitHub.
+          if [[ -n $tag ]]; then git tag "$tag"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Releasing: ${tag:-nothing}" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.version.outputs.tag != ''
         with:
           go-version-file: go.mod
           cache: false # don't build release binaries from a shared cache
-      - name: Test
-        if: steps.version.outputs.tag != ''
-        run: go test ./...
       - name: Build and publish
         if: steps.version.outputs.tag != ''
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          version: v2.20.6
           args: release --clean
         env:
           GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}

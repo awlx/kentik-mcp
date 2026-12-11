@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
 # Print the version tag to release HEAD as, or nothing if there is nothing to release.
 #
-# Usage: next-version.sh [auto|patch|minor|major]
-#
-# auto looks at the commits since the last release:
+# Each commit since the last release asks for a version bump, and the biggest one wins:
+#   label  release:major, release:minor or release:patch on the commit's merged PR
+# or, without a label:
 #   major  a "type!:" subject or a "BREAKING CHANGE:" footer
 #   minor  a "feat:" or "Add ..." subject
-#   patch  any other change to the Go code or its dependencies
-#   none   nothing that ends up in the binary changed
+#   patch  anything else
+#
+# Without any label, nothing is released unless the Go code or its dependencies changed.
+#
+# Needs gh, with GH_TOKEN and GITHUB_REPOSITORY set, to read the labels.
 set -euo pipefail
-
-bump=${1:-auto}
-case $bump in
-  auto | patch | minor | major) ;;
-  *) echo "unknown bump: $bump" >&2; exit 2 ;;
-esac
 
 tags=$(git tag --list 'v*' --sort=-v:refname)
 last=$(grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || true)
@@ -28,26 +25,42 @@ if git merge-base --is-ancestor HEAD "$last"; then
   exit
 fi
 
-if [[ $bump == auto ]]; then
-  if git diff --quiet "$last" HEAD -- ':(glob)**/*.go' ':(exclude,glob)**/*_test.go' go.mod go.sum; then
-    exit
+release=false
+if ! git diff --quiet "$last" HEAD -- ':(glob)**/*.go' ':(exclude,glob)**/*_test.go' go.mod go.sum; then
+  release=true
+fi
+
+level=1
+for sha in $(git rev-list "$last..HEAD"); do
+  labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq \
+    '.[] | select(.merged_at != null and .base.ref == "main") | .labels[].name')
+  subject=$(git log -1 --format=%s "$sha")
+  message=$(git log -1 --format=%B "$sha")
+
+  want=1
+  if label=$(grep -xE 'release:(patch|minor|major)' <<<"$labels"); then
+    release=true
+    case $label in
+      *release:major*) want=3 ;;
+      *release:minor*) want=2 ;;
+    esac
+  elif grep -qE '^[a-z]+(\([^)]*\))?!: ' <<<"$subject" || grep -qE '^BREAKING[ -]CHANGE: ' <<<"$message"; then
+    want=3
+  elif grep -qE '^(feat(\([^)]*\))?: |Add )' <<<"$subject"; then
+    want=2
   fi
-  subjects=$(git log --no-merges --format=%s "$last..HEAD")
-  messages=$(git log --no-merges --format=%B "$last..HEAD")
-  if grep -qE '^[a-z]+(\([^)]*\))?!: ' <<<"$subjects" || grep -qE '^BREAKING[ -]CHANGE: ' <<<"$messages"; then
-    bump=major
-  elif grep -qE '^(feat(\([^)]*\))?: |Add )' <<<"$subjects"; then
-    bump=minor
-  else
-    bump=patch
-  fi
+  if ((want > level)); then level=$want; fi
+done
+
+if [[ $release == false ]]; then
+  exit
 fi
 
 IFS=. read -r major minor patch <<<"${last#v}"
-case $bump in
-  major) major=$((major + 1)) minor=0 patch=0 ;;
-  minor) minor=$((minor + 1)) patch=0 ;;
-  patch) patch=$((patch + 1)) ;;
+case $level in
+  3) major=$((major + 1)) minor=0 patch=0 ;;
+  2) minor=$((minor + 1)) patch=0 ;;
+  1) patch=$((patch + 1)) ;;
 esac
 
 # Go refuses to install v2+ unless the module path ends in the major version.
