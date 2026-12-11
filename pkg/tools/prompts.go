@@ -16,8 +16,14 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// maxPromptArgument is the most characters of a prompt argument.
-const maxPromptArgument = 200
+const (
+	// maxPromptArgument is the most characters of a prompt argument.
+	maxPromptArgument = 200
+	// maxSiteName is the most characters of a site name.
+	maxSiteName = 64
+	// maxPromptAge is how far back prompts look at most.
+	maxPromptAge = 30 * 24 * time.Hour
+)
 
 // registerPrompts registers workflows that users can pick in their client.
 func registerPrompts(s *server.MCPServer) {
@@ -29,11 +35,11 @@ func registerPrompts(s *server.MCPServer) {
 			mcp.NewPrompt("investigate_traffic_change",
 				mcp.WithPromptTitle("Investigate a traffic spike or drop"),
 				mcp.WithPromptDescription("Find out when a traffic spike or drop started, what caused it, and whether alerts or BGP changes explain it."),
-				mcp.WithArgument("time", mcp.ArgumentDescription("When it happened, roughly, in UTC, e.g. 2025-01-31T15:00:00Z. Default: some time in the last 24 hours")),
+				mcp.WithArgument("time", mcp.ArgumentDescription("When it happened, roughly, in UTC, e.g. 2025-01-31T15:00:00Z. Within the last 30 days. Default: some time in the last 24 hours")),
 				mcp.WithArgument("site", mcp.ArgumentDescription("Only look at the devices of this site")),
 				mcp.WithArgument("src_as", mcp.ArgumentDescription("Only look at traffic from this ASN, e.g. AS64500")),
 				mcp.WithArgument("dst_as", mcp.ArgumentDescription("Only look at traffic to this ASN, e.g. AS64500")),
-				mcp.WithArgument("prefix", mcp.ArgumentDescription("Only look at traffic to this prefix, and check its BGP routes, e.g. 192.0.2.0/24")),
+				mcp.WithArgument("prefix", mcp.ArgumentDescription("Only look at traffic to this prefix, and check its BGP routes. Prefix longer than /14, e.g. 192.0.2.0/24 or 2001:db8::/32")),
 			), trafficChangePlan,
 		},
 		{
@@ -50,7 +56,7 @@ func registerPrompts(s *server.MCPServer) {
 				mcp.WithPromptTitle("Check a prefix in BGP"),
 				mcp.WithPromptDescription("Check if a prefix is reachable on the internet, and if its origin, RPKI status, upstreams or paths changed, e.g. because of a hijack, route leak or outage."),
 				mcp.WithArgument("prefix", mcp.RequiredArgument(), mcp.ArgumentDescription("Prefix longer than /14, e.g. 192.0.2.0/24 or 2001:db8::/32")),
-				mcp.WithArgument("since", mcp.ArgumentDescription("Earlier time in UTC to compare with, e.g. 2025-01-31T15:00:00Z. Default: 24 hours ago")),
+				mcp.WithArgument("since", mcp.ArgumentDescription("Earlier time in UTC to compare with, e.g. 2025-01-31T15:00:00Z. At least 1 minute ago, and within the last 30 days. Default: 24 hours ago")),
 				mcp.WithArgument("origin_as", mcp.ArgumentDescription("The ASN that should originate the prefix, e.g. AS64500")),
 			), bgpPrefixPlan,
 		},
@@ -117,6 +123,11 @@ func parsePromptArgs(prompt mcp.Prompt, request mcp.GetPromptRequest) (promptArg
 		if len([]rune(value)) > maxPromptArgument {
 			return promptArgs{}, fmt.Errorf("argument %q is longer than %d characters", name, maxPromptArgument)
 		}
+		if name == "site" && value != "" {
+			if err := checkSiteName(value); err != nil {
+				return promptArgs{}, err
+			}
+		}
 		if value != "" {
 			values[name] = value
 		}
@@ -145,6 +156,20 @@ func cleanPromptArgument(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// checkSiteName allows the characters of site names only. Others, e.g. angle
+// brackets, might change the meaning of the prompt.
+func checkSiteName(s string) error {
+	if len([]rune(s)) > maxSiteName {
+		return fmt.Errorf("site is longer than %d characters", maxSiteName)
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" -_./(),:", r) {
+			return fmt.Errorf("site must only have letters, digits, spaces and - _ . / ( ) , :")
+		}
+	}
+	return nil
+}
+
 // asn gets an ASN like "AS64500" or "64500". It is empty if absent.
 func (a promptArgs) asn(key string) (string, error) {
 	s, err := optionalString(a.CallToolRequest, key)
@@ -170,8 +195,9 @@ func (a promptArgs) threshold() (int, error) {
 	return optionalInt(a.CallToolRequest, "threshold", 80, 1, 100)
 }
 
-// pastTime gets a time that is def if absent, and not after now.
-func (a promptArgs) pastTime(key string, def, now time.Time) (time.Time, error) {
+// pastTime gets a time that is def if absent. It must be at least minAge and
+// at most maxPromptAge before now.
+func (a promptArgs) pastTime(key string, def, now time.Time, minAge time.Duration) (time.Time, error) {
 	t, err := optionalQueryTime(a.CallToolRequest, key)
 	if err != nil {
 		return time.Time{}, err
@@ -182,7 +208,24 @@ func (a promptArgs) pastTime(key string, def, now time.Time) (time.Time, error) 
 	if t.After(now) {
 		return time.Time{}, fmt.Errorf("%s is in the future", key)
 	}
+	if now.Sub(t) < minAge {
+		return time.Time{}, fmt.Errorf("%s must be at least %s ago", key, formatAge(minAge))
+	}
+	if now.Sub(t) > maxPromptAge {
+		return time.Time{}, fmt.Errorf("%s must be within the last %s", key, formatAge(maxPromptAge))
+	}
 	return t, nil
+}
+
+// formatAge formats whole minutes or days.
+func formatAge(d time.Duration) string {
+	switch {
+	case d == time.Minute:
+		return "1 minute"
+	case d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%d days", d/(24*time.Hour))
+	}
+	return d.String()
 }
 
 // site returns the tool arguments that select the devices of the site, if any.
@@ -269,7 +312,7 @@ func (p *promptPlan) render(now time.Time) string {
 func trafficChangePlan(args promptArgs, now time.Time) (*promptPlan, error) {
 	const week = 7 * 24 * time.Hour
 	latest := now.Add(-ingestDelay)
-	at, err := args.pastTime("time", time.Time{}, now)
+	at, err := args.pastTime("time", time.Time{}, now, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +512,7 @@ func bgpPrefixPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	since, err := args.pastTime("since", now.Add(-24*time.Hour), now.Add(-time.Minute))
+	since, err := args.pastTime("since", now.Add(-24*time.Hour), now, time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -624,6 +667,7 @@ func dailyHealthPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 				text:  "List the alerts of the last 24 hours in the whole network.",
 				calls: []promptCall{callTool("kentik_list_alerts", map[string]any{"lookback_minutes": 24 * 60, "limit": 200})},
 				after: []string{
+					"The newest come first: if the result says that there are more alerts or that some are missing, the older ones of the day are unknown. Say so, rather than that there were none.",
 					"Separate alerts that are still active from those that cleared. Group those of the same policy, and count them.",
 					"Alerts that started long ago and are still active may be stale. Mention them, but not as news.",
 				},
