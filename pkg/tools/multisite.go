@@ -72,6 +72,11 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			sites[i] = strings.TrimSpace(sites[i])
 		}
 
+		filtersObj, err := buildFilters(request)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("## Site Comparison: %s\n\n", strings.Join(sites, " vs ")))
 
@@ -81,10 +86,13 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Resolve devices for this site
-			devNames, resolveErr := resolveDevicesBySite(client, site)
+			devNames, warning, resolveErr := resolveDevicesBySite(client, site)
 			if resolveErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Error: %v\n\n", site, resolveErr))
 				continue
+			}
+			if warning != "" {
+				sb.WriteString(warning + "\n\n")
 			}
 			if len(devNames) == 0 {
 				sb.WriteString(fmt.Sprintf("### %s — No active devices found\n\n", site))
@@ -106,7 +114,6 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Apply filters
-			filtersObj := buildFilters(request)
 			if filtersObj != nil {
 				query["filters_obj"] = filtersObj
 			}
@@ -117,7 +124,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 				},
 			}
 
-			data, queryErr := client.V5("POST", "/query/topXdata", body)
+			data, queryErr := client.Query("/topXdata", body)
 			if queryErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Query failed: %v\n\n", site, queryErr))
 				continue

@@ -41,9 +41,7 @@ func registerSNMPTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		resolvedDevices := resolveDeviceShortcuts(client, request)
-
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
 			lookback = lb
@@ -58,7 +56,10 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 			direction = strings.ToLower(dir)
 		}
 
-		ifDescFilter, _ := request.RequireString("interface_description_filter")
+		ifDescFilter, err := optionalFilter(request, "interface_description_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Build queries for egress and/or ingress
 		type queryResult struct {
@@ -89,15 +90,8 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 				"lookback_seconds": int(lookback),
 				"time_format":      "UTC",
 				"hostname_lookup":  true,
-				"all_selected":     true,
 			}
-			if resolvedDevices != "" {
-				q["device_name"] = resolvedDevices
-				q["all_selected"] = false
-			} else if dn, err := request.RequireString("device_name"); err == nil && dn != "" {
-				q["device_name"] = dn
-				q["all_selected"] = false
-			}
+			selectDevices(q, devices)
 			return q
 		}
 
@@ -108,7 +102,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.V5("POST", "/query/topXdata", body)
+			data, err := client.Query("/topXdata", body)
 			results = append(results, queryResult{"Egress (out)", data, err})
 		}
 
@@ -119,7 +113,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.V5("POST", "/query/topXdata", body)
+			data, err := client.Query("/topXdata", body)
 			results = append(results, queryResult{"Ingress (in)", data, err})
 		}
 
@@ -180,5 +174,5 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 		}
 
 		return mcp.NewToolResultText(sb.String()), nil
-	}
+	})
 }

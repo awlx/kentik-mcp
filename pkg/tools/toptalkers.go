@@ -46,7 +46,7 @@ func registerTopTalkersTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		rankBy, err := request.RequireString("rank_by")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -85,8 +85,6 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 			limit = lm
 		}
 
-		resolvedDevices := resolveDeviceShortcuts(client, request)
-
 		outsort := "avg_bits_per_sec"
 		if metricStr == "fps" {
 			outsort = "avg_flows_per_sec"
@@ -102,18 +100,14 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 			"lookback_seconds": int(lookback),
 			"time_format":      "UTC",
 			"hostname_lookup":  true,
-			"all_selected":     true,
 		}
 
-		if resolvedDevices != "" {
-			query["device_name"] = resolvedDevices
-			query["all_selected"] = false
-		} else if dn, err := request.RequireString("device_name"); err == nil && dn != "" {
-			query["device_name"] = dn
-			query["all_selected"] = false
-		}
+		selectDevices(query, devices)
 
-		filtersObj := buildFilters(request)
+		filtersObj, err := buildFilters(request)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if filtersObj != nil {
 			query["filters_obj"] = filtersObj
 		}
@@ -124,12 +118,12 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.V5("POST", "/query/topXdata", body)
+		data, err := client.Query("/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Query failed: %v", err)), nil
 		}
 
 		summary := summarizeQueryResults(data, query)
 		return mcp.NewToolResultText(fmt.Sprintf("## Top Talkers by %s (%s)\n\n%s", rankBy, metricStr, summary)), nil
-	}
+	})
 }

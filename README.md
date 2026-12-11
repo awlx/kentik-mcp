@@ -12,7 +12,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_search_devices` | Search/filter devices by name, site, type, or label with summarized output |
 | `kentik_get_device` | Get device details by ID |
 | `kentik_list_interfaces` | List interfaces on a device |
-| `kentik_list_all_interfaces` | List interfaces across all devices (bulk, rate-limited) |
+| `kentik_list_all_interfaces` | List interfaces across all devices (bulk) |
 | `kentik_get_interface` | Get interface details |
 | `kentik_query_data` | Query flow data with convenience filters (connect type, port, ASN, IP), device label/site shortcuts, and auto-summarization |
 | `kentik_query_compare` | Compare traffic volume (bytes) vs flow rate (fps) side-by-side with skew analysis |
@@ -142,8 +142,10 @@ Once connected, you can ask your LLM things like:
 
 This MCP server covers:
 
-- **V5 REST APIs**: Devices, interfaces, users, sites, labels, tags, and flow data queries
-- **V6 gRPC-gateway APIs**: Synthetic monitoring (tests, agents, results, traces) and AI Advisor
+- **V6 APIs**: Devices, interfaces, users, sites, labels, flow tags, alerts, synthetic monitoring (tests, agents, results, traces), and AI Advisor
+- **V5 Query API**: Flow data queries and Data Explorer URLs, for which Kentik offers no V6 equivalent
+
+Kentik designates the V6 Interface and Flow Tag APIs as alpha and the Device API as beta, so they may change.
 
 For full Kentik API documentation, see: https://kb.kentik.com/docs/apis-overview
 

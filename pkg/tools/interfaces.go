@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
-	"time"
+	"net/url"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
+
+const interfacesPath = "/interface/v202108alpha1/interfaces"
 
 func registerInterfaceTools(s *server.MCPServer, client *kentik.Client) {
 	listInterfaces := mcp.NewTool("kentik_list_interfaces",
@@ -23,7 +24,7 @@ func registerInterfaceTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(listInterfaces, makeListInterfacesHandler(client))
 
 	listAllInterfaces := mcp.NewTool("kentik_list_all_interfaces",
-		mcp.WithDescription("List all interfaces across all Kentik devices. Fetches devices first, then queries interfaces for each device concurrently (respecting rate limits). Returns a JSON array with device_id, device_name, and interfaces for each device."),
+		mcp.WithDescription("List all interfaces across all active Kentik devices. Returns a JSON array with device_id, device_name, and interfaces for each device."),
 	)
 	s.AddTool(listAllInterfaces, makeListAllInterfacesHandler(client))
 
@@ -35,7 +36,7 @@ func registerInterfaceTools(s *server.MCPServer, client *kentik.Client) {
 		),
 		mcp.WithString("interface_id",
 			mcp.Required(),
-			mcp.Description("The ID of the interface"),
+			mcp.Description("The ID of the interface, as returned in the id field when listing interfaces (not its SNMP ID)"),
 		),
 	)
 	s.AddTool(getInterface, makeGetInterfaceHandler(client))
@@ -43,104 +44,112 @@ func registerInterfaceTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		deviceID, err := request.RequireString("device_id")
+		deviceID, err := requireID(request, "device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V5("GET", fmt.Sprintf("/device/%s/interfaces", deviceID), nil)
+		data, err := client.V6("GET", interfacesPath+"?filters.deviceIds="+url.QueryEscape(deviceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
-		return mcp.NewToolResultText(formatJSON(data)), nil
+		var resp struct {
+			Interfaces   []json.RawMessage `json:"interfaces"`
+			InvalidCount int               `json:"invalidCount"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interfaces: %v", err)), nil
+		}
+		if len(resp.Interfaces) == 0 {
+			// The filter also matches nothing if the device does not exist.
+			if _, err := client.V6("GET", devicesPath+"/"+url.PathEscape(deviceID), nil); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
+			}
+		}
+		return addWarning(mcp.NewToolResultText(formatJSON(data)), incompleteWarning(resp.InvalidCount, "interfaces")), nil
 	}
 }
 
-type deviceEntry struct {
-	ID         string `json:"id"`
-	DeviceName string `json:"device_name"`
-	Status     string `json:"device_status"`
-}
-
 type deviceInterfaceResult struct {
-	DeviceID   string          `json:"device_id"`
-	DeviceName string          `json:"device_name"`
-	Interfaces json.RawMessage `json:"interfaces"`
-	Error      string          `json:"error,omitempty"`
+	DeviceID   string            `json:"device_id"`
+	DeviceName string            `json:"device_name"`
+	Interfaces []json.RawMessage `json:"interfaces"`
 }
 
 func makeListAllInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		// Step 1: Fetch all devices
-		devicesData, err := client.V5("GET", "/devices", nil)
+		devices, warning, err := listDevices(client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
-
-		var devicesResp struct {
-			Devices []deviceEntry `json:"devices"`
+		data, err := client.V6("GET", interfacesPath, nil)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
-		if err := json.Unmarshal(devicesData, &devicesResp); err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse devices: %v", err)), nil
+		var resp struct {
+			Interfaces   []json.RawMessage `json:"interfaces"`
+			InvalidCount int               `json:"invalidCount"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interfaces: %v", err)), nil
 		}
 
-		// Filter to active devices only
-		var activeDevices []deviceEntry
-		for _, d := range devicesResp.Devices {
-			if d.Status == "V" {
-				activeDevices = append(activeDevices, d)
+		byDevice := make(map[string][]json.RawMessage)
+		for _, raw := range resp.Interfaces {
+			var iface struct {
+				DeviceID string `json:"deviceId"`
 			}
+			if err := json.Unmarshal(raw, &iface); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interface: %v", err)), nil
+			}
+			byDevice[iface.DeviceID] = append(byDevice[iface.DeviceID], raw)
 		}
 
-		// Step 2: Fetch interfaces for each device with concurrency limit
-		results := make([]deviceInterfaceResult, len(activeDevices))
-		sem := make(chan struct{}, 4) // max 4 concurrent requests
-		var wg sync.WaitGroup
-
-		for i, device := range activeDevices {
-			wg.Add(1)
-			go func(idx int, dev deviceEntry) {
-				defer wg.Done()
-				sem <- struct{}{}        // acquire
-				defer func() { <-sem }() // release
-
-				// Small delay to stay under rate limits
-				time.Sleep(100 * time.Millisecond)
-
-				ifData, ifErr := client.V5("GET", fmt.Sprintf("/device/%s/interfaces", dev.ID), nil)
-				results[idx] = deviceInterfaceResult{
-					DeviceID:   dev.ID,
-					DeviceName: dev.DeviceName,
-				}
-				if ifErr != nil {
-					results[idx].Error = ifErr.Error()
-				} else {
-					results[idx].Interfaces = ifData
-				}
-			}(i, device)
+		results := []deviceInterfaceResult{}
+		for _, d := range devices {
+			if !d.active() {
+				continue
+			}
+			ifaces := byDevice[d.ID]
+			if ifaces == nil {
+				ifaces = []json.RawMessage{}
+			}
+			results = append(results, deviceInterfaceResult{d.ID, d.Name, ifaces})
 		}
-		wg.Wait()
 
 		output, err := json.Marshal(results)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to marshal results: %v", err)), nil
 		}
-		return mcp.NewToolResultText(formatJSON(json.RawMessage(output))), nil
+		res := addWarning(mcp.NewToolResultText(formatJSON(output)), warning)
+		return addWarning(res, incompleteWarning(resp.InvalidCount, "interfaces")), nil
 	}
 }
 
 func makeGetInterfaceHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		deviceID, err := request.RequireString("device_id")
+		deviceID, err := requireID(request, "device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		interfaceID, err := request.RequireString("interface_id")
+		interfaceID, err := requireID(request, "interface_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V5("GET", fmt.Sprintf("/device/%s/interface/%s", deviceID, interfaceID), nil)
+		data, err := client.V6("GET", interfacesPath+"/"+url.PathEscape(interfaceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get interface: %v", err)), nil
+		}
+		var resp struct {
+			Interface struct {
+				DeviceID string `json:"deviceId"`
+			} `json:"interface"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interface: %v", err)), nil
+		}
+		if resp.Interface.DeviceID != deviceID {
+			return mcp.NewToolResultError(fmt.Sprintf("Interface %s belongs to device %s, not %s",
+				interfaceID, resp.Interface.DeviceID, deviceID)), nil
 		}
 		return mcp.NewToolResultText(formatJSON(data)), nil
 	}

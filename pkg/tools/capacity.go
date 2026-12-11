@@ -37,9 +37,7 @@ func registerCapacityPlanTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		resolvedDevices := resolveDeviceShortcuts(client, request)
-
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
 			lookback = lb
@@ -48,7 +46,10 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if th, err := request.RequireFloat("utilization_threshold"); err == nil {
 			threshold = th
 		}
-		ifDescFilter, _ := request.RequireString("interface_description_filter")
+		ifDescFilter, err := optionalFilter(request, "interface_description_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Query egress traffic by source interface
 		topx := 250
@@ -66,16 +67,9 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 			"lookback_seconds": int(lookback),
 			"time_format":      "UTC",
 			"hostname_lookup":  true,
-			"all_selected":     true,
 		}
 
-		if resolvedDevices != "" {
-			query["device_name"] = resolvedDevices
-			query["all_selected"] = false
-		} else if dn, err := request.RequireString("device_name"); err == nil && dn != "" {
-			query["device_name"] = dn
-			query["all_selected"] = false
-		}
+		selectDevices(query, devices)
 
 		body := map[string]interface{}{
 			"queries": []map[string]interface{}{
@@ -83,7 +77,7 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.V5("POST", "/query/topXdata", body)
+		data, err := client.Query("/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Query failed: %v", err)), nil
 		}
@@ -157,5 +151,5 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 		sb.WriteString("*\n")
 
 		return mcp.NewToolResultText(sb.String()), nil
-	}
+	})
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -27,7 +28,7 @@ func registerSiteTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V5("GET", "/sites", nil)
+		data, err := client.V6("GET", "/site/v202509/sites", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list sites: %v", err)), nil
 		}
@@ -37,11 +38,11 @@ func makeListSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 func makeGetSiteHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		siteID, err := request.RequireString("site_id")
+		siteID, err := requireID(request, "site_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V5("GET", fmt.Sprintf("/site/%s", siteID), nil)
+		data, err := client.V6("GET", "/site/v202509/sites/"+url.PathEscape(siteID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get site: %v", err)), nil
 		}

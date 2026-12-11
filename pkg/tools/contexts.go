@@ -136,10 +136,18 @@ func makeSaveContextHandler() server.ToolHandlerFunc {
 		qc.DeviceNames, _ = request.RequireString("device_names")
 		qc.SiteName, _ = request.RequireString("site_name")
 		qc.DeviceLabel, _ = request.RequireString("device_label")
-		qc.DstConnectType, _ = request.RequireString("dst_connect_type")
-		qc.SrcConnectType, _ = request.RequireString("src_connect_type")
-		qc.Port, _ = request.RequireString("port")
-		qc.DstAS, _ = request.RequireString("dst_as")
+		if qc.DstConnectType, err = optionalFilter(request, "dst_connect_type"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if qc.SrcConnectType, err = optionalFilter(request, "src_connect_type"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if qc.Port, err = optionalFilter(request, "port"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if qc.DstAS, err = optionalFilter(request, "dst_as"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
 		cf, err := loadContexts()
 		if err != nil {
