@@ -25,7 +25,9 @@ const (
 
 func registerCostTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(mcp.NewTool("kentik_list_cost_providers",
-		mcp.WithDescription("List the providers configured in Kentik's Connectivity Costs module. For what they cost, see kentik_transit_cost."),
+		mcp.WithDescription("List the providers configured in Kentik's Connectivity Costs module, with their IDs. For what they cost, see kentik_transit_cost."),
+		mcp.WithString("search", mcp.Description("Only show providers whose name or ID contains this")),
+		mcp.WithNumber("limit", mcp.Description("Number of providers to show (1-200). Default: 50")),
 	), makeListCostProvidersHandler(client))
 
 	s.AddTool(mcp.NewTool("kentik_transit_cost",
@@ -42,17 +44,59 @@ func registerCostTools(s *server.MCPServer, client *kentik.Client) {
 		mcp.WithString("provider", mcp.Description("Filter by provider name substring")),
 		mcp.WithString("connectivity_type", mcp.Description("Filter by connectivity type substring, e.g. 'transit', 'ix' or 'pni'")),
 		mcp.WithString("site", mcp.Description("Filter by site name substring")),
-		mcp.WithNumber("limit", mcp.Description("Number of items to show. Default: 25")),
+		mcp.WithNumber("limit", mcp.Description("Number of items to show per currency (1-200). Default: 25")),
 	), makeTransitCostHandler(client))
 }
 
 func makeListCostProvidersHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		search, err := optionalFilter(request, "search")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		limit, err := optionalInt(request, "limit", 50, 1, 200)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		data, err := client.V6(ctx, "GET", costPath+"/providers", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list cost providers: %v", costError(err))), nil
 		}
-		return listResult(data, "cost providers"), nil
+		var resp struct {
+			Providers []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"providers"`
+			InvalidCount int `json:"invalidCount"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse cost providers: %v", err)), nil
+		}
+		providers := resp.Providers
+		search = strings.ToLower(search)
+		providers = slices.DeleteFunc(providers, func(p struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}) bool {
+			return !strings.Contains(strings.ToLower(p.Name+"\n"+p.ID), search)
+		})
+
+		var sb strings.Builder
+		switch {
+		case len(resp.Providers) == 0 && resp.InvalidCount == 0:
+			sb.WriteString("No providers are configured in Kentik's Connectivity Costs module.\n")
+		case len(providers) == 0:
+			fmt.Fprintf(&sb, "None of the %d cost providers match the search.\n", len(resp.Providers))
+		default:
+			fmt.Fprintf(&sb, "## Cost Providers (%d)\n\n| ID | Name |\n|---|---|\n", len(providers))
+			for _, p := range providers[:min(limit, len(providers))] {
+				fmt.Fprintf(&sb, "| %s | %s |\n", truncate(cmp.Or(p.ID, "?"), 40), truncate(cmp.Or(p.Name, "(no name)"), 100))
+			}
+			if len(providers) > limit {
+				fmt.Fprintf(&sb, "\n%d more are not shown. Use search or limit to see them.\n", len(providers)-limit)
+			}
+		}
+		return addWarning(mcp.NewToolResultText(sb.String()), incompleteWarning(resp.InvalidCount, "cost providers")), nil
 	}
 }
 
@@ -66,44 +110,46 @@ func makeTransitCostHandler(client *kentik.Client) server.ToolHandlerFunc {
 	}
 }
 
-// costError explains a failure to access costs.
+// maxErrorLength is the most characters of an error to show, as they can
+// include whole responses.
+const maxErrorLength = 300
+
+// costError shortens a failure to access costs, and explains it.
 func costError(err error) error {
-	if strings.Contains(err.Error(), "API error 403") {
-		return fmt.Errorf("%w (the user may lack access to Connectivity Costs in Kentik)", err)
+	msg := err.Error()
+	if r := []rune(msg); len(r) > maxErrorLength {
+		msg = string(r[:maxErrorLength-3]) + "..."
 	}
-	return err
+	if strings.Contains(err.Error(), "API error 403") {
+		msg += " (the user may lack access to Connectivity Costs in Kentik)"
+	}
+	return errors.New(msg)
 }
 
-// costNumber is a number that is nil if unknown. It accepts the strings that
-// protobuf JSON uses for numbers like NaN, e.g. of a cost without traffic.
-type costNumber struct{ value *float64 }
+// costNumber is a number that may be unknown. Protobuf JSON leaves out zeros,
+// so absent numbers are 0. Unknown are null, and the strings that it uses for
+// numbers like NaN, e.g. of a cost without traffic.
+type costNumber struct {
+	v       float64
+	unknown bool
+}
 
 func (n *costNumber) UnmarshalJSON(data []byte) error {
 	f, err := strconv.ParseFloat(strings.Trim(string(data), `"`), 64)
-	if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		n.value = &f
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		*n = costNumber{unknown: true}
+	} else {
+		*n = costNumber{v: f}
 	}
 	return nil
 }
 
 // plus adds numbers. The sum is unknown if either of them is.
 func (n costNumber) plus(m costNumber) costNumber {
-	if n.value == nil || m.value == nil {
-		return costNumber{}
-	}
-	sum := *n.value + *m.value
-	return costNumber{&sum}
+	return costNumber{v: n.v + m.v, unknown: n.unknown || m.unknown}
 }
 
-func (n costNumber) isZero() bool { return n.value != nil && *n.value == 0 }
-
-// positive returns the number, or 0 if it is unknown or not positive.
-func (n costNumber) positive() float64 {
-	if n.value == nil {
-		return 0
-	}
-	return max(*n.value, 0)
-}
+func (n costNumber) isZero() bool { return !n.unknown && n.v == 0 }
 
 // costSummary is the cost of a cost group at a site in a month.
 type costSummary struct {
@@ -198,14 +244,14 @@ func (i *costItem) add(r costSummary) {
 		i.in, i.out = i.in.plus(r.In), i.out.plus(r.Out)
 	}
 	i.statuses[r.Status] = true
-	if r.Cost.value == nil {
+	if r.Cost.unknown {
 		i.unknown++
 		i.partial = true
 		return
 	}
-	cost, rate := *r.Cost.value, 0.0
-	if r.CostPerMbps.value != nil {
-		rate = *r.CostPerMbps.value
+	cost, rate := r.Cost.v, 0.0
+	if !r.CostPerMbps.unknown {
+		rate = r.CostPerMbps.v
 	}
 	i.cost += cost
 	switch {
@@ -499,7 +545,7 @@ func noMatchingCosts(months []*costMonth) string {
 		var names []string
 		for _, m := range months {
 			for _, r := range m.all {
-				if n := costGroupings[f.groupBy].names(r)[0]; n != "" && !slices.Contains(names, n) {
+				if n := truncate(costGroupings[f.groupBy].names(r)[0], 60); n != "" && !slices.Contains(names, n) {
 					names = append(names, n)
 				}
 			}
@@ -509,7 +555,7 @@ func noMatchingCosts(months []*costMonth) string {
 		if len(names) > 50 {
 			names, more = names[:50], fmt.Sprintf(", and %d more", len(names)-50)
 		}
-		fmt.Fprintf(&sb, "- %s: %s%s\n", f.name, tableCell(strings.Join(names, ", ")), more)
+		fmt.Fprintf(&sb, "- %s: %s%s\n", f.name, strings.Join(names, ", "), more)
 	}
 	writeCostWarnings(&sb, months)
 	return sb.String()
@@ -630,7 +676,7 @@ func writeCostItems(sb *strings.Builder, current, previous *costMonth, groupBy s
 		now := indexCosts(items)
 		for _, i := range before {
 			if now[costKey(i.names, i.currency)] == nil {
-				gone = append(gone, fmt.Sprintf("%s (%s)", tableCell(i.name()), i.formatCost()))
+				gone = append(gone, fmt.Sprintf("%s (%s)", truncate(i.name(), 60), i.formatCost()))
 			}
 		}
 		if n := len(gone); n > 0 {
@@ -651,7 +697,7 @@ func writeExpensive(sb *strings.Builder, m *costMonth) {
 	for _, i := range costItems(m.rows, costGroupings["cost_group"].names) {
 		switch {
 		case i.partial && (i.cost > 0 || i.unknown > 0):
-			unranked = append(unranked, fmt.Sprintf("%s (%s, per Mbps: %s)", tableCell(i.name()), i.formatCost(), i.formatRate()))
+			unranked = append(unranked, fmt.Sprintf("%s (%s, per Mbps: %s)", truncate(i.name(), 60), i.formatCost(), i.formatRate()))
 		case i.partial: // a credit
 		case i.rate() > 0:
 			if byCurrency[i.currency] == nil {
@@ -659,7 +705,7 @@ func writeExpensive(sb *strings.Builder, m *costMonth) {
 			}
 			byCurrency[i.currency] = append(byCurrency[i.currency], i)
 		case i.cost > 0:
-			idle = append(idle, fmt.Sprintf("%s (%s)", tableCell(i.name()), i.formatCost()))
+			idle = append(idle, fmt.Sprintf("%s (%s)", truncate(i.name(), 60), i.formatCost()))
 		}
 	}
 
@@ -684,7 +730,7 @@ func writeExpensive(sb *strings.Builder, m *costMonth) {
 			if i.rate() <= average*1.001 && i != items[0] {
 				break // no more above the average
 			}
-			fmt.Fprintf(sb, "- %s: %s per Mbps, %.1fx the average of %s of those ranked, for %s a month\n", tableCell(i.name()),
+			fmt.Fprintf(sb, "- %s: %s per Mbps, %.1fx the average of %s of those ranked, for %s a month\n", truncate(i.name(), 60),
 				i.formatRate(), i.rate()/average, formatCostPerMbps(average), i.formatCost())
 		}
 	}
@@ -718,10 +764,10 @@ func writeCostNotes(sb *strings.Builder, months []*costMonth) {
 		seen := make(map[string]bool)
 		for _, r := range m.rows {
 			currencies[r.Currency] = true
-			unknown = unknown || r.Cost.value == nil
+			unknown = unknown || r.Cost.unknown
 			// The API does not say if costs are those of the whole cost group.
-			if r.Cost.positive() > 0 {
-				key := fmt.Sprintf("%q %v", []string{r.Provider, r.Group, r.ConnType, r.Currency}, *r.Cost.value)
+			if !r.Cost.unknown && r.Cost.v > 0 {
+				key := fmt.Sprintf("%q %v", []string{r.Provider, r.Group, r.ConnType, r.Currency}, r.Cost.v)
 				repeated = repeated || seen[key]
 				seen[key] = true
 			}
@@ -758,10 +804,10 @@ func writeCostWarnings(sb *strings.Builder, months []*costMonth) {
 }
 
 func formatMbps(n costNumber) string {
-	if n.value == nil {
+	if n.unknown {
 		return "?"
 	}
-	return formatBitsPerSec(*n.value * 1e6)
+	return formatBitsPerSec(n.v * 1e6)
 }
 
 func formatCostPerMbps(v float64) string {

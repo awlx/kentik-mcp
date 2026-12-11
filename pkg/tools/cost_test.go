@@ -182,7 +182,7 @@ func TestTransitCostUnknown(t *testing.T) {
 	f := costServer(map[string]string{
 		"2025-03": costs(
 			cost("2025-03", "Alpha", "A1", "transit", "AMS", "EUR", "100", "1"),
-			cost("2025-03", "Beta", "B1", "transit", "AMS", "EUR", "", "1"),
+			cost("2025-03", "Beta", "B1", "transit", "AMS", "EUR", "null", "1"),
 			cost("2025-03", "Gamma", "G1", "transit", "AMS", "EUR", "50", `"Infinity"`),
 			cost("2025-03", "Credit", "C1", "transit", "AMS", "EUR", "-1500", "0"),
 			`{"providerName":"Empty"}`,
@@ -192,12 +192,12 @@ func TestTransitCostUnknown(t *testing.T) {
 	got := text(t, f.call(t, "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 2}))
 	checkContains(t, got,
 		"| 2025-03 | -1,350.00 EUR + ? | ? | 1.00 EUR (partial) | final |",
-		"| 2025-03 | 0.00 (unknown currency) + ? | new | ? | unknown |",
+		"| 2025-03 | 0.00 (unknown currency) | new | - | unknown |",
 		"| Alpha | A1 | transit | AMS | 100.00 EUR | ? |",
 		"| Beta | B1 | transit | AMS | 0.00 EUR + ? | ? | ? | ? |",
 		"| Gamma | G1 | transit | AMS | 50.00 EUR | ? | new | ? |",
-		"| Empty | - | - | - | 0.00 (unknown currency) + ? | ? | new | ? | ? | ? | unknown |",
-		"Not ranked, as the cost or traffic of some of their links is unknown: Empty (0.00 (unknown currency) + ?, per Mbps: ?), Gamma / G1 / transit / AMS (50.00 EUR, per Mbps: ?), Beta / B1 / transit / AMS (0.00 EUR + ?, per Mbps: ?).",
+		"| Empty | - | - | - | 0.00 (unknown currency) | ? | new | - | 0.00 bps | 0.00 bps | unknown |",
+		"Not ranked, as the cost or traffic of some of their links is unknown: Gamma / G1 / transit / AMS (50.00 EUR, per Mbps: ?), Beta / B1 / transit / AMS (0.00 EUR + ?, per Mbps: ?).",
 		"A cost per Mbps that leaves them out is partial",
 		"Kentik does not know some costs")
 }
@@ -233,7 +233,7 @@ func TestCostPerMbps(t *testing.T) {
 			[]string{"| 75.00 EUR | 100.0% | 2.00 EUR (partial) |", "Not ranked, as the cost or traffic of some of their links is unknown: Alpha / A1 / transit / AMS (75.00 EUR, per Mbps: 2.00 EUR (partial))."}, []string{"Paid for", "candidates"}},
 		{"credit with a rate", []string{row("A1", "100", "2"), row("A2", "-25", "-1")}, // 50 and 25 Mbps
 			[]string{"| 75.00 EUR | 100.0% | 1.00 EUR |"}, []string{"partial"}},
-		{"unknown cost", []string{row("A1", "100", "2"), row("A1", "", "2")},
+		{"unknown cost", []string{row("A1", "100", "2"), row("A1", "null", "2")},
 			[]string{"| 100.00 EUR + ? | ? | 2.00 EUR (partial) |", "Not ranked"}, []string{"Paid for"}},
 		{"traffic without rate", []string{row("A1", "100", "2"), row("A2", "60", "")},
 			[]string{"| 160.00 EUR | 100.0% | 2.00 EUR (partial) |", "unknown: Alpha / A2 / transit / AMS (60.00 EUR, per Mbps: ?)."}, []string{"Paid for"}},
@@ -245,6 +245,63 @@ func TestCostPerMbps(t *testing.T) {
 			checkAbsent(t, got, tt.absent...)
 		})
 	}
+}
+
+func TestCostNamesTruncated(t *testing.T) {
+	long := strings.Repeat("n", 200)
+	f := costServer(map[string]string{
+		"2025-03": costs(cost("2025-03", long, "A1", "transit", "AMS", "EUR", "1", "1"), cost("2025-03", "Alpha", "A2", "transit", "AMS", "EUR", "5", "1")),
+		"2025-02": costs(cost("2025-02", long+"x", "A1", "transit", "AMS", "EUR", "1", "1")),
+	})
+	got := text(t, f.call(t, "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 2}))
+	checkAbsent(t, got, strings.Repeat("n", 61))
+	checkContains(t, got, strings.Repeat("n", 57)+"...", "In 2025-02 but not in 2025-03: "+strings.Repeat("n", 57)+"...")
+	got = text(t, f.call(t, "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 2, "site": "nope"}))
+	checkAbsent(t, got, strings.Repeat("n", 61))
+}
+
+// TestOmittedCostZeros checks that numbers left out, as protobuf JSON does
+// with zeros, are 0, and that null ones are unknown.
+func TestOmittedCostZeros(t *testing.T) {
+	paid := cost("2025-03", "Alpha", "A1", "transit", "AMS", "EUR", "100", "2")
+	free := `{"date":"2025-03","status":"STATUS_COMPLETE","providerName":"Free","costGroupName":"F1","costGroupConnType":"free_pni","siteName":"AMS","currency":"EUR"}`
+	f := costServer(map[string]string{
+		"2025-03": costs(paid, free),
+		"2025-02": costs(cost("2025-02", "Alpha", "A1", "transit", "AMS", "EUR", "50", "2"), strings.ReplaceAll(free, "2025-03", "2025-02")),
+	})
+	got := text(t, f.call(t, "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 2}))
+	checkContains(t, got,
+		"| 2025-03 | 100.00 EUR | +100.0% | 2.00 EUR | final |",
+		"| Alpha | A1 | transit | AMS | 100.00 EUR | 100.0% | +100.0% | 2.00 EUR | 1.50 Gbps | 250.50 Mbps | final |",
+		"| Free | F1 | free_pni | AMS | 0.00 EUR | 0.0% | n/a | - | 0.00 bps | 0.00 bps | final |")
+	checkAbsent(t, got, "?", "partial", "Warning")
+
+	for _, v := range []string{"null", `"NaN"`, `"Infinity"`, `"-Infinity"`, `"x"`} {
+		row := strings.Replace(paid, `"ingressTrafficMbps":1500`, `"ingressTrafficMbps":`+v, 1)
+		f := costServer(map[string]string{"2025-03": costs(row)})
+		got := text(t, f.call(t, "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 1}))
+		checkContains(t, got, "| 100.00 EUR | 100.0% | 2.00 EUR | ? | 250.50 Mbps |")
+	}
+}
+
+func TestCostErrorsTruncated(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	march := costs(cost("2025-03", "Alpha", "A1", "transit", "AMS", "EUR", "1", "1"))
+	failing := transport(func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.String(), "2025-03") {
+			return 200, march
+		}
+		return 403, long
+	})
+	res, err := failing.call(t, t.Context(), "kentik_transit_cost", map[string]any{"month": "2025-03", "trend_months": 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := text(t, res)
+	if len(got) > 11*400+3000 {
+		t.Errorf("result is %d long", len(got))
+	}
+	checkContains(t, got, "Warning: failed to get costs of 2024-04: API error 403: xxx", "xxx... (the user may lack access")
 }
 
 func TestTransitCostChangeFromCredit(t *testing.T) {
@@ -342,7 +399,7 @@ func TestTransitCostArguments(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"month": "2025-13"}, {"month": "2025"}, {"month": "2025-01-01"}, {"month": 7}, {"month": "9999-01"},
 		{"trend_months": 0}, {"trend_months": 13}, {"trend_months": 1.5}, {"trend_months": "x"},
-		{"group_by": "interface"}, {"limit": 0}, {"provider": true}, {"site": []string{"AMS"}},
+		{"group_by": "interface"}, {"limit": 0}, {"limit": 201}, {"provider": true}, {"site": []string{"AMS"}},
 	} {
 		f := &fakeKentik{}
 		if res := f.call(t, "kentik_transit_cost", args); !res.IsError || len(f.requests) != 0 {
@@ -352,8 +409,33 @@ func TestTransitCostArguments(t *testing.T) {
 }
 
 func TestListCostProviders(t *testing.T) {
-	f := &fakeKentik{responses: map[string]string{costProvidersURL: `{"providers":[{"id":"7","name":"Alpha"}],"invalidCount":1}`}}
-	checkContains(t, text(t, f.call(t, "kentik_list_cost_providers", nil)), `"name": "Alpha"`, "could not return 1 cost providers")
+	var providers []string
+	for i := range 60 {
+		providers = append(providers, fmt.Sprintf(`{"id":"%d","name":"Provider %d"}`, i, i))
+	}
+	providers = append(providers, `{"id":"99","name":"Edge|Transit"}`, `{}`)
+	f := &fakeKentik{responses: map[string]string{costProvidersURL: `{"providers":[` + strings.Join(providers, ",") + `],"invalidCount":1}`}}
+	got := text(t, f.call(t, "kentik_list_cost_providers", nil))
+	checkContains(t, got, "## Cost Providers (62)", "| 0 | Provider 0 |", "| 49 | Provider 49 |", "12 more are not shown", "could not return 1 cost providers")
+	checkAbsent(t, got, "Provider 50", "{")
+
+	got = text(t, f.call(t, "kentik_list_cost_providers", map[string]any{"search": "TRANSIT", "limit": 200}))
+	checkContains(t, got, "## Cost Providers (1)", `| 99 | Edge\|Transit |`)
+	checkAbsent(t, got, "Provider 0", "not shown")
+
+	got = text(t, f.call(t, "kentik_list_cost_providers", map[string]any{"limit": 200}))
+	checkContains(t, got, "| 59 | Provider 59 |", "| ? | (no name) |")
+	checkContains(t, text(t, f.call(t, "kentik_list_cost_providers", map[string]any{"search": "nope"})), "None of the 62 cost providers match")
+
+	f = &fakeKentik{responses: map[string]string{costProvidersURL: `{}`}}
+	checkContains(t, text(t, f.call(t, "kentik_list_cost_providers", nil)), "No providers are configured")
+
+	for _, args := range []map[string]any{{"limit": 0}, {"limit": 201}, {"search": true}} {
+		f := &fakeKentik{}
+		if res := f.call(t, "kentik_list_cost_providers", args); !res.IsError || len(f.requests) != 0 {
+			t.Errorf("%v accepted", args)
+		}
+	}
 
 	forbidden := transport(func(*http.Request) (int, string) { return 403, "no" })
 	c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: forbidden}})
