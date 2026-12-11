@@ -94,6 +94,7 @@ func auditUpdates(n int) auditEvents {
 
 func TestAuditLogRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))) // later than the times below
 		now := time.Now().UTC()
 		for _, tt := range []struct {
 			args       map[string]any
@@ -103,6 +104,9 @@ func TestAuditLogRequest(t *testing.T) {
 			{map[string]any{"end_time": "2025-01-31T12:00:00+02:00"}, "2025-01-30T10:00:00Z", "2025-01-31T10:00:00Z"},
 			{map[string]any{"start_time": "2025-01-30T00:00:00.9Z", "end_time": "2025-01-31T00:00:00.1Z"}, "2025-01-30T00:00:00Z", "2025-01-31T00:00:01Z"},
 			{map[string]any{"start_time": "2025-01-30T00:00:00Z", "end_time": "2025-01-31T00:00:00Z"}, "2025-01-30T00:00:00Z", "2025-01-31T00:00:00Z"},
+			{map[string]any{"start_time": "2025-01-01T00:00:00Z", "end_time": "2025-01-31T00:00:00Z"}, "2025-01-01T00:00:00Z", "2025-01-31T00:00:00Z"},
+			{map[string]any{"end_time": "2999-01-01T00:00:00Z"}, now.Add(-24 * time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)},
+			{map[string]any{"start_time": now.Add(-time.Hour).Format(time.RFC3339), "end_time": "2999-01-01T00:00:00Z"}, now.Add(-time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)},
 		} {
 			var s auditServer
 			got, isError := s.callAudit(t, tt.args)
@@ -130,7 +134,10 @@ func TestAuditLogArguments(t *testing.T) {
 		{"start_time": "yesterday"}, {"end_time": "2025-01-31"}, {"start_time": 5},
 		{"start_time": "2025-01-31T00:00:00Z", "end_time": "2025-01-31T00:00:00Z"},
 		{"start_time": "2999-01-01T00:00:00Z"},
-		{"limit": 0}, {"limit": 501}, {"limit": 1.5}, {"limit": "many"},
+		{"start_time": "2999-01-01T00:00:00Z", "end_time": "2999-01-02T00:00:00Z"}, // after now
+		{"start_time": "2024-12-31T23:59:59Z", "end_time": "2025-01-31T00:00:00Z"},
+		{"start_time": "2025-01-01T00:00:00Z", "end_time": "2999-01-02T00:00:00Z"},
+		{"limit": 0}, {"limit": 201}, {"limit": 1.5}, {"limit": "many"},
 		{"user": true}, {"action": []string{"x"}}, {"object": false}, {"include_reads": "maybe"},
 	} {
 		var s auditServer
@@ -226,7 +233,9 @@ func TestAuditLogRedaction(t *testing.T) {
 		"password=a;hunter2", `password="a\"b hunter2"`, "Cookie: a=1; b=hunter2", "Set-Cookie: a=1; b=hunter2",
 		`"Cookie": "a=1; b=hunter2"`, "Authorization: Digest a=1, b=hunter2", "Authorization=Custom a hunter2",
 		"https://example.com/hook?key=hunter2", "call /hook?hunter2", "hook?x=hunter2", "https://example.com/#hunter2",
-		"sk-proj-a1b2c3d4e5f6-hunter2",
+		"sk-proj-a1b2c3d4e5f6-hunter2", "Basic aHVudGVyMjo=",
+		"pass\u200bword=hunter2", "pass\u202eword=hunter2", "pass\U000E0041word=hunter2", "pass\x00word=hunter2",
+		"pass\x1bword=hunter2", "pass\uE000word=hunter2", "pass\u00adword=hunter2",
 	} {
 		for _, field := range []string{"objectName", "titleField", "apiPath", "apiAction", "objectId", "kentikUserEmail", "source"} {
 			if field == "objectId" && (strings.HasPrefix(secret, "key ") || strings.HasPrefix(secret, "sk-")) {
@@ -235,7 +244,7 @@ func TestAuditLogRedaction(t *testing.T) {
 			e := auditUpdate(1)
 			e[field] = secret
 			got, _ := (&auditServer{events: auditEvents{e}}).callAudit(t, nil)
-			checkAbsent(t, got, "hunter2", secret)
+			checkAbsent(t, got, "hunter2", "aHVudGVy", secret)
 			if field != "apiPath" || !strings.ContainsAny(secret, "?#") { // its query is removed
 				checkContains(t, got, "[redacted]")
 			}
@@ -248,6 +257,12 @@ func TestAuditLogRedaction(t *testing.T) {
 	e["generic"] = map[string]any{"metadata": map[string]any{"a": "METADATA"}}
 	got, _ := (&auditServer{events: auditEvents{e}}).callAudit(t, nil)
 	checkAbsent(t, got, "PAYLOAD", "192.0.2.9", "AGENT", "AUTHORITY", "QUERY", "METADATA")
+
+	// Invisible characters and controls do not reach the reader.
+	e = auditUpdate(1)
+	e["objectName"] = "a\x00b\x1b[31mc\u200bd\u202ee\U000E0041f\uE000g\u00adh\x7fi"
+	got, _ = (&auditServer{events: auditEvents{e}}).callAudit(t, nil)
+	checkContains(t, got, "device ab[31mcdefghi |")
 
 	for _, name := range []string{
 		"HundredGigabitEthernet10", "TwentyFiveGigE0/0/0/1", "customer_port_channel_100ge_ams_2", "edge1.ams1.example.com",
@@ -284,7 +299,15 @@ func TestAuditLogRedactedFilter(t *testing.T) {
 		t.Errorf("a filter reveals redacted text:\n%s\n%s", right, wrong)
 	}
 
-	got, _ := s.callAudit(t, map[string]any{"object": "bgp comm"})
+	// Invisible characters do not make text uncertain.
+	e2 := auditUpdate(3)
+	e2["objectName"] = "edge\u200b9"
+	got, _ := (&auditServer{events: auditEvents{e2}}).callAudit(t, map[string]any{"object": "core"})
+	checkAbsent(t, got, "Warning")
+	got, _ = (&auditServer{events: auditEvents{e2}}).callAudit(t, map[string]any{"object": "edge9"})
+	checkContains(t, got, "(1 events)")
+
+	got, _ = s.callAudit(t, map[string]any{"object": "bgp comm"})
 	checkContains(t, got, "(1 events)")
 	checkAbsent(t, got, "Warning")
 	for _, args := range []map[string]any{
@@ -344,20 +367,20 @@ func TestAuditLogPaging(t *testing.T) {
 			[]string{"dev<0>", "dev<49>"}, []string{"Warning", "dev<50>"}},
 		{"many, newest on last page", auditServer{events: rotated(auditUpdates(2100), 2000)}, nil, 5, 50,
 			[]string{"dev<0>", "dev<49>"}, []string{"Warning", "dev<50>"}},
-		{"many, high limit", auditServer{events: reversed(auditUpdates(2100))}, map[string]any{"limit": 500}, 0, 500,
-			[]string{"dev<0>", "dev<499>"}, []string{"Warning", "dev<500>"}},
-		{"exclusive time range", auditServer{events: reversed(auditUpdates(2100)), window: "exclusive"}, map[string]any{"limit": 500}, 0, 500,
-			[]string{"dev<1>", "dev<499>"}, []string{"Warning", "dev<501>"}},
+		{"many, high limit", auditServer{events: reversed(auditUpdates(2100))}, map[string]any{"limit": 200}, 0, 200,
+			[]string{"dev<0>", "dev<199>"}, []string{"Warning", "dev<200>"}},
+		{"exclusive time range", auditServer{events: reversed(auditUpdates(2100)), window: "exclusive"}, map[string]any{"limit": 200}, 0, 200,
+			[]string{"dev<1>", "dev<199>"}, []string{"Warning", "dev<201>"}},
 		{"unknown time", auditServer{events: noTime}, nil, 3, 50, []string{"dev<1>", "Showing 50 of 150"}, []string{"dev<0>"}},
 		{"short pages", auditServer{events: auditUpdates(30), pageSize: 10}, nil, 4, 30, nil, []string{"Warning"}},
-		{"repeated events", auditServer{events: repeated}, map[string]any{"limit": 500}, 3, 150, nil, []string{"Warning"}},
+		{"repeated events", auditServer{events: repeated}, map[string]any{"limit": 200}, 3, 150, nil, []string{"Warning"}},
 		{"too many", auditServer{events: oneSecond}, nil, 0, 50,
 			[]string{"Warning: the list is incomplete: only ", "Any may be missing, even the newest."}, nil},
 		{"too many to match", auditServer{events: auditUpdates(4000)}, map[string]any{"user": "nobody"}, 30, 0,
 			[]string{"No matching changes found", "among the events that could be read", "Warning: the list is incomplete", "Only events before 2025-01-31 0"}, nil},
-		{"offset ignored", auditServer{events: auditUpdates(300), stuck: true}, map[string]any{"limit": 500}, 2, 100,
+		{"offset ignored", auditServer{events: auditUpdates(300), stuck: true}, map[string]any{"limit": 200}, 2, 100,
 			[]string{"Warning: the list is incomplete"}, nil},
-		{"later failure", auditServer{events: auditUpdates(300), fail: map[int]string{100: "oops"}}, map[string]any{"limit": 500}, 2, 100,
+		{"later failure", auditServer{events: auditUpdates(300), fail: map[int]string{100: "oops"}}, map[string]any{"limit": 200}, 2, 100,
 			[]string{"Warning: the list is incomplete: reading failed after 100 events: API error 500: oops. Any may be missing"}, nil},
 		{"failure without matches", auditServer{events: auditUpdates(300), fail: map[int]string{100: "oops"}}, map[string]any{"object": "x"}, 2, 0,
 			[]string{"among the events that could be read", "API error 500: oops"}, nil},
@@ -408,4 +431,15 @@ func TestAuditLogErrors(t *testing.T) {
 	s := auditServer{events: auditEvents{{"apiMethod": "PUT"}, {"id": nil, "apiMethod": "PUT"}, {"id": "0", "apiMethod": "PUT"}, {"id": "1", "apiMethod": "PUT"}, {"id": "2", "ctime": 5}}}
 	got, _ := s.callAudit(t, nil)
 	checkContains(t, got, "(4 events)", "Warning: 1 events are missing, as they could not be parsed.")
+}
+
+func TestAuditLogReadPaths(t *testing.T) {
+	var events auditEvents
+	for i, path := range []string{"/v202505/policies/list?x=1", "/v202505/policies/list#x", "/v202505/policies/list/", "/v202505/policies"} {
+		e := auditUpdate(i)
+		e["apiMethod"], e["apiPath"], e["apiAction"] = "POST", path, ""
+		events = append(events, e)
+	}
+	got, _ := (&auditServer{events: events}).callAudit(t, nil)
+	checkContains(t, got, "(1 events)", "dev<3>", "Left out 3 matching events")
 }

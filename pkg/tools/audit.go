@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -30,14 +31,17 @@ const (
 	maxAuditWindowPages = 20
 
 	defaultAuditLimit = 50
-	maxAuditLimit     = 500
+
+	// maxAuditSpan is how far back the API reads by default.
+	maxAuditSpan  = 30 * 24 * time.Hour
+	maxAuditLimit = 200
 )
 
 func registerAuditTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(mcp.NewTool("kentik_audit_log",
 		mcp.WithDescription("Find out what was changed in Kentik, by whom and when, e.g. before an alert: lists events of the audit log, newest first. Events that only read data are left out by default. Request payloads are never shown, as they may hold secrets. Kentik may restrict the audit log to administrators."),
-		mcp.WithString("start_time", mcp.Description("Start time in RFC3339 format, e.g. 2025-01-01T00:00:00Z. Default: 24 hours before end_time")),
-		mcp.WithString("end_time", mcp.Description("End time in RFC3339 format. Default: now")),
+		mcp.WithString("start_time", mcp.Description("Start time in RFC3339 format, e.g. 2025-01-01T00:00:00Z. Default: 24 hours before end_time. At most 30 days before end_time")),
+		mcp.WithString("end_time", mcp.Description("End time in RFC3339 format. Default: now. Later times mean now")),
 		mcp.WithString("user", mcp.Description("Filter: part of the user's email address, or a user ID")),
 		mcp.WithString("action", mcp.Description("Filter: part of the action, e.g. 'delete', or an HTTP method")),
 		mcp.WithString("object", mcp.Description("Filter: part of the type or name of the object, e.g. 'device' or 'edge1', or the ID of the object or its parent")),
@@ -57,16 +61,25 @@ func makeAuditLogHandler(client *kentik.Client) server.ToolHandlerFunc {
 }
 
 func auditLog(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest) (string, error) {
-	end, err := optionalTime(request, "end_time", time.Now())
+	now := time.Now()
+	end, err := optionalTime(request, "end_time", now)
 	if err != nil {
 		return "", err
+	}
+	// There are no events yet, and reading more windows than needed would
+	// waste requests.
+	if end.After(now) {
+		end = now
 	}
 	start, err := optionalTime(request, "start_time", end.Add(-24*time.Hour))
 	if err != nil {
 		return "", err
 	}
 	if !start.Before(end) {
-		return "", errors.New("start_time must be before end_time")
+		return "", errors.New("start_time must be before end_time and now")
+	}
+	if end.Sub(start) > maxAuditSpan {
+		return "", errors.New("the time range must be at most 30 days")
 	}
 	// Use whole seconds, as the API does not document if it takes fractions.
 	start = start.Truncate(time.Second)
@@ -414,7 +427,10 @@ var readActions = []string{"get", "list", "read", "view", "search", "query"}
 // onlyReads reports whether the event changed nothing. If that is unclear, it
 // is false, as changes must not be missed.
 func (e auditEvent) onlyReads() bool {
-	path, _, _ := strings.Cut(e.Path, "?")
+	path := e.Path
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
 	switch strings.ToUpper(e.Method) {
 	case "GET", "HEAD", "OPTIONS":
 		return true
@@ -488,7 +504,7 @@ func (f auditFilter) match(e auditEvent) (match, uncertain bool) {
 		}
 		altered := false
 		for _, s := range texts {
-			s = strings.Join(strings.Fields(s), " ")
+			s = clean(s)
 			safe := redact(s)
 			if strings.Contains(strings.ToLower(safe), strings.ToLower(filter)) {
 				return
@@ -526,7 +542,7 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)((?:[\w-]*(?:passw(?:or)?d|passphrase|secret|token|(?:api|access|private|auth)[_-]?key|credential|community|cookie|authorization|session[_-]?id)[\w-]*|` +
 		`(?:\b|_)(?:pwd|pass|psk|sig|signature|auth)|[a-z](?-i:Pwd|Pass|Psk|Sig|Signature))[\\"']*\s*[:=]\s*)` +
 		`(?:"(?:[^"\\]|\\.)*"?\S*|'(?:[^'\\]|\\.)*'?\S*|\\+"[^"]*"?\S*|(?:(?:bearer|basic|token)\s+)?\S+)`),
-	regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+)[\w+/=.~-]{16,}`),
+	regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+)[\w+/=.~-]{8,}`),
 	// /reset_password/x
 	regexp.MustCompile(`(?i)(/(?:[\w-]*[_-])?(?:token|passw(?:or)?d|secret|reset|invit|activat)[\w-]*/)[^/\s]+`),
 	// tokens of other services, and JSON Web Tokens
@@ -565,11 +581,26 @@ func redact(s string) string {
 
 // redactPatterns is like redact, but keeps random strings, for IDs.
 func redactPatterns(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = clean(s)
 	for _, p := range secretPatterns {
 		s = p.ReplaceAllString(s, "${1}"+redacted)
 	}
 	return s
+}
+
+// clean puts s on one line, and removes invisible characters, which could hide
+// keywords from the patterns, or text from the reader.
+func clean(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r), unicode.In(r, unicode.Cf, unicode.Co):
+			return -1 // dropped, so that they cannot split keywords
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
