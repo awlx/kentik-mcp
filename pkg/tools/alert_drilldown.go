@@ -30,6 +30,9 @@ func registerAlertDrilldownTools(s *server.MCPServer, client *kentik.Client) {
 		mcp.WithString("dimensions",
 			mcp.Description("One or two dimensions to break changes down by, comma-separated and each on its own. E.g. AS_src,Port_dst. Default: depends on the alert"),
 		),
+		mcp.WithString("metric",
+			mcp.Description("bytes, in_bytes, out_bytes, packets, in_packets or out_packets. Default: that of the alert"),
+		),
 		mcp.WithNumber("lead_in_minutes",
 			mcp.Description("How much of the time before and after the alert to show (5-1440). Default: 30"),
 		),
@@ -50,8 +53,8 @@ func makeInvestigateAlertHandler(client *kentik.Client) server.ToolHandlerFunc {
 }
 
 const (
-	// maxAlertWindow limits how much of a long alert is queried. As baselines
-	// are at least that much earlier, they do not overlap with it.
+	// maxAlertWindow limits how much of a long alert is queried. Baselines are
+	// at least that much earlier, so they do not overlap with it.
 	maxAlertWindow = 24 * time.Hour
 
 	// minAlertWindow is the time to compare for shorter alerts.
@@ -144,6 +147,7 @@ type alertPolicy struct {
 	Flow        struct {
 		Dataset struct {
 			Dimensions []string     `json:"dimensions"`
+			Metrics    []string     `json:"metrics"`
 			Filters    policyFilter `json:"filters"`
 			Sources    struct {
 				AllDevices bool     `json:"allDevices"`
@@ -154,6 +158,38 @@ type alertPolicy struct {
 			} `json:"sources"`
 		} `json:"dataset"`
 	} `json:"flow"`
+	Levels []struct {
+		Severity string `json:"severity"`
+		Flow     struct {
+			Conditions []struct {
+				Static struct {
+					Metric string `json:"metric"`
+				} `json:"static"`
+				Ratio struct {
+					LHSMetric string `json:"lhsMetric"`
+					RHSMetric string `json:"rhsMetric"`
+				} `json:"ratio"`
+			} `json:"conditions"`
+		} `json:"flow"`
+	} `json:"levels"`
+}
+
+// conditionMetrics returns the metrics in the conditions for a severity.
+// Other types of conditions do not name any.
+func (p *alertPolicy) conditionMetrics(severity string) (metrics []string) {
+	for _, l := range p.Levels {
+		if l.Severity != severity {
+			continue
+		}
+		for _, c := range l.Flow.Conditions {
+			for _, m := range []string{c.Static.Metric, c.Ratio.LHSMetric, c.Ratio.RHSMetric} {
+				if m != "" {
+					metrics = append(metrics, m)
+				}
+			}
+		}
+	}
+	return metrics
 }
 
 type policyFilter struct {
@@ -358,6 +394,40 @@ var alertMetrics = map[string]string{
 	"out_packets": "out_packets", "packets_out": "out_packets",
 }
 
+// flowMetric returns the metric to query for the alert, and where it is from.
+func (a *parsedAlert) flowMetric(policy *alertPolicy) (metric, note string) {
+	type candidate struct{ name, source string }
+	var candidates []candidate
+	if policy != nil {
+		metrics := policy.conditionMetrics(a.Severity)
+		if len(metrics) == 0 { // such as if the severity is clear by now
+			metrics = policy.conditionMetrics(a.HighestSeverity)
+		}
+		for _, m := range metrics {
+			candidates = append(candidates, candidate{m, "from the condition of the policy"})
+		}
+		for _, m := range policy.Flow.Dataset.Metrics {
+			candidates = append(candidates, candidate{m, "from the metrics of the policy"})
+		}
+	}
+	for _, m := range a.flow.MetricValues {
+		candidates = append(candidates, candidate{m.Name, "from the metrics of the alert"})
+	}
+	metric, note = "bytes", "as the metric of the alert is unknown"
+	for _, c := range candidates {
+		if m, ok := alertMetrics[c.name]; ok {
+			metric, note = m, c.source
+			break
+		}
+	}
+	if len(candidates) > 0 {
+		if main := candidates[0].name; alertMetrics[main] == "" {
+			note = fmt.Sprintf("**the alert's metric %s cannot be queried over time, so this shows another**", tableCell(main))
+		}
+	}
+	return metric, note
+}
+
 // alertDimensions returns the dimensions to break the traffic down by, given
 // those that the alert fired on.
 func alertDimensions(keys map[string]alertKey) []string {
@@ -374,6 +444,16 @@ func alertDimensions(keys map[string]alertKey) []string {
 		candidates = []string{"AS_src", "Port_dst", "InterfaceID_src"}
 	case src:
 		candidates = []string{"AS_dst", "Port_dst", "InterfaceID_src"}
+	}
+	for _, d := range []string{"Port_dst", "Port_src", "Geography_src", "i_device_id"} {
+		if !slices.Contains(candidates, d) {
+			candidates = append(candidates, d)
+		}
+	}
+	_, in := keys["InterfaceID_src"]
+	_, out := keys["InterfaceID_dst"]
+	if in || out { // which are of one device
+		candidates = slices.DeleteFunc(candidates, func(d string) bool { return d == "i_device_id" })
 	}
 	candidates = slices.DeleteFunc(candidates, func(d string) bool {
 		_, ok := keys[d]
@@ -394,6 +474,7 @@ func parseAlertTime(s string) time.Time {
 // alertWindow is the time of an alert to query, to the minute.
 type alertWindow struct {
 	start, end           time.Time // of the alert; end is not after start if it is too new
+	alertStart           time.Time // before start for long alerts
 	chartStart, chartEnd time.Time
 	notes                []string
 }
@@ -401,22 +482,27 @@ type alertWindow struct {
 // window returns the time to query. It fails if the alert has no usable start.
 func (a *parsedAlert) window(now time.Time, lead time.Duration) (*alertWindow, error) {
 	// Traffic changes before it has been long enough to raise an alert.
-	start, first := parseAlertTime(a.StartTimeAt), parseAlertTime(a.EventStartTimeAt)
-	if start.IsZero() || !first.IsZero() && first.Before(start) {
-		start = first
+	activated, first := parseAlertTime(a.StartTimeAt), parseAlertTime(a.EventStartTimeAt)
+	if activated.IsZero() {
+		activated = first
 	}
-	if start.IsZero() {
+	if activated.IsZero() {
 		return nil, errors.New("the alert has no start time")
 	}
+	if first.IsZero() || first.After(activated) {
+		first = activated
+	}
 	newest := now.UTC().Add(-ingestDelay).Truncate(time.Minute)
-	w := &alertWindow{start: start.Truncate(time.Minute)}
+	first, activated = first.Truncate(time.Minute), activated.Truncate(time.Minute)
+	w := &alertWindow{start: first, alertStart: first}
 
+	active := a.State == "ALERT_STATE_ACTIVE"
 	w.end = parseAlertTime(a.EndTimeAt)
 	switch {
-	case a.State == "ALERT_STATE_ACTIVE":
+	case active:
 		w.end = newest
 	case w.end.IsZero():
-		w.end = w.start.Add(time.Hour)
+		w.end = activated.Add(time.Hour)
 		w.notes = append(w.notes, "The end of the alert is unknown, so this assumes an hour.")
 	default:
 		w.end = w.end.Add(time.Minute - 1).Truncate(time.Minute)
@@ -424,12 +510,18 @@ func (a *parsedAlert) window(now time.Time, lead time.Duration) (*alertWindow, e
 	if w.end.Sub(w.start) < minAlertWindow {
 		w.end = w.start.Add(minAlertWindow)
 	}
-	if w.end.Sub(w.start) > maxAlertWindow {
-		w.end = w.start.Add(maxAlertWindow)
-		w.notes = append(w.notes, "The alert is longer than a day, so this only covers its first 24 hours.")
-	}
 	if w.end.After(newest) {
 		w.end = newest
+	}
+	if w.end.Sub(w.start) > maxAlertWindow {
+		// Cover the present, or otherwise when the alert activated.
+		w.start = w.end.Add(-maxAlertWindow)
+		if !active && activated.Before(w.start) {
+			w.start = activated
+			w.end = w.start.Add(maxAlertWindow)
+		}
+		w.notes = append(w.notes, fmt.Sprintf("The alert is longer than a day (from %s), so this only covers 24 hours of it, from %s to %s UTC.",
+			first.Format(queryTimeFormat), w.start.Format(queryTimeFormat), w.end.Format(queryTimeFormat)))
 	}
 	w.chartStart, w.chartEnd = w.start.Add(-lead), w.end.Add(lead)
 	if w.chartEnd.After(newest) {
@@ -455,6 +547,10 @@ func investigateAlert(ctx context.Context, client *kentik.Client, request mcp.Ca
 		return "", err
 	}
 	offset -= offset % 60 // queries are to the minute
+	metric, err := optionalChoice(request, "metric", "auto", "bytes", "in_bytes", "out_bytes", "packets", "in_packets", "out_packets")
+	if err != nil {
+		return "", err
+	}
 	s, err := optionalString(request, "dimensions")
 	if err != nil {
 		return "", err
@@ -489,13 +585,23 @@ func investigateAlert(ctx context.Context, client *kentik.Client, request mcp.Ca
 		return sb.String(), nil
 	}
 	if len(filters) == 0 {
-		switch {
-		case len(unmapped) > 0:
+		// It must be about all traffic, or this would be unrelated traffic.
+		if len(unmapped) > 0 {
 			return fail("none of the dimensions of the alert can be used as a filter, so it would be unrelated traffic")
-		case policy == nil || len(policy.Flow.Dataset.Dimensions) == 0:
-			if _, ok := a.Flow.Keys["Traffic"]; !ok {
-				return fail("Kentik does not say which traffic the alert is about")
-			}
+		}
+		_, total := a.Flow.Keys["Traffic"]
+		if !total && (policy == nil || len(policy.Flow.Dataset.Dimensions) == 0) {
+			return fail("Kentik does not say which traffic the alert is about")
+		}
+		if policy == nil {
+			return fail("the alert is about all traffic that its policy looks at, but the policy is not available")
+		}
+		ds := policy.Flow.Dataset
+		if f := ds.Filters.String(); f != "" {
+			return fail("the alert is about all traffic that matches the filters of its policy, which can't be applied: " + truncate(f, 500))
+		}
+		if !ds.Sources.AllDevices {
+			return fail("the alert is about all traffic of the devices of its policy, which may not be all devices")
 		}
 	}
 	w, err := a.window(time.Now(), time.Duration(lead)*time.Minute)
@@ -509,13 +615,10 @@ func investigateAlert(ctx context.Context, client *kentik.Client, request mcp.Ca
 	if len(dimensions) == 0 {
 		dimensions = alertDimensions(a.Flow.Keys)
 	}
-	q := &alertQueries{client: client, devices: devices, filters: filters, window: w, metric: "bytes"}
-	metricNote := "the alert has no metric that can be queried over time"
-	for _, m := range a.flow.MetricValues {
-		if metric, ok := alertMetrics[m.Name]; ok {
-			q.metric, metricNote = metric, "from the metrics of the alert"
-			break
-		}
+	q := &alertQueries{client: client, devices: devices, filters: filters, window: w, metric: metric}
+	metricNote := "as requested"
+	if metric == "auto" {
+		q.metric, metricNote = a.flowMetric(policy)
 	}
 
 	// Say what these numbers are before showing them.
@@ -640,6 +743,12 @@ func (q *alertQueries) writeChanges(ctx context.Context, sb *strings.Builder, di
 	fmt.Fprintf(sb, "\n### What Changed\n\n- Current: %s to %s UTC\n- Baseline: %s to %s UTC\n",
 		start.Format(queryTimeFormat), end.Format(queryTimeFormat),
 		start.Add(-offset).Format(queryTimeFormat), end.Add(-offset).Format(queryTimeFormat))
+	if end.Add(-offset).After(q.window.alertStart) {
+		sb.WriteString("- **The alert had already started by the time of the baseline, so the baseline is not normal traffic. Raise offset_seconds for an earlier one.**\n")
+	}
+	if len(dimensions) == 0 {
+		sb.WriteString("\nNothing was compared, as the alert already is about all default dimensions. Choose others with the dimensions argument.\n")
+	}
 	for _, d := range dimensions {
 		fmt.Fprintf(sb, "\n#### By %s\n\n", tableCell(d))
 		current, err := q.traffic(ctx, d, start, end)

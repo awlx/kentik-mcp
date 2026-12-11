@@ -176,6 +176,20 @@ func TestInvestigateAlertPolicy(t *testing.T) {
 	if s.queries[0]["filters_obj"] != nil {
 		t.Errorf("unexpected filter: %v", s.queries[0])
 	}
+	// That is not so if the policy limits it, or may do so.
+	for _, tt := range [][2]string{
+		{strings.Replace(total, `"filters":{}`, `"filters":{"filters":[{"field":"protocol","operator":"OPERATOR_EQUALS","value":"6"}]}`, 1), "the filters of its policy, which can't be applied: protocol equals 6"},
+		{strings.Replace(total, `"allDevices":true`, `"siteIds":["1"]`, 1), "of the devices of its policy"},
+		{strings.Replace(total, `"allDevices":true`, ``, 1), "of the devices of its policy"},
+		{"", "the policy is not available"},
+	} {
+		got, s := call(`"Traffic":{"extendedValue":"Total"}`, tt[0])
+		checkContains(t, got, "The traffic was not queried", tt[1])
+		checkAbsent(t, got, "about all traffic\n")
+		if len(s.queries) != 0 {
+			t.Errorf("%s: queried all traffic", tt[1])
+		}
+	}
 	got, s = call("", "")
 	checkContains(t, got, "Kentik does not say which traffic")
 	if len(s.queries) != 0 {
@@ -222,7 +236,8 @@ func TestInvestigateAlertTimes(t *testing.T) {
 		{"stale end", "ACTIVE", "1999-12-31T23:00:30Z", "1999-12-31T23:10:00Z", []string{"to 1999-12-31 23:55:00"}, 5},
 		{"too new to compare", "ACTIVE", "1999-12-31T23:56:00Z", "", []string{"From 1999-12-31 23:26:00 to 1999-12-31 23:55:00", "too new to compare"}, 1},
 		{"future", "ACTIVE", "2000-01-02T00:00:00Z", "", []string{"not queried: the alert is too new"}, 0},
-		{"long", "ACTIVE", "1999-12-01T10:00:00Z", "", []string{"Current: 1999-12-01 10:00:00 to 1999-12-02 10:00:00", "longer than a day"}, 5},
+		{"long", "ACTIVE", "1999-12-01T10:00:00Z", "", []string{"Current: 1999-12-30 23:55:00 to 1999-12-31 23:55:00", "longer than a day (from 1999-12-01 10:00:00)", "from 1999-12-30 23:55:00 to 1999-12-31 23:55:00 UTC", "the baseline is not normal"}, 5},
+		{"long, cleared", "CLEAR", "1999-12-01T10:00:00Z", "1999-12-05T10:00:00Z", []string{"Current: 1999-12-01 10:00:00 to 1999-12-02 10:00:00", "longer than a day"}, 5},
 		{"short", "CLEAR", "1999-12-31T12:00:00Z", "1999-12-31T12:01:00Z", []string{"Current: 1999-12-31 12:00:00 to 1999-12-31 12:05:00"}, 5},
 		{"no end", "CLEAR", "1999-12-31T12:00:00Z", "", []string{"assumes an hour", "to 1999-12-31 13:00:00"}, 5},
 		{"epoch as end", "CLEAR", "1999-12-31T12:00:00Z", "0001-01-01T00:00:00Z", []string{"assumes an hour"}, 5},
@@ -239,7 +254,7 @@ func TestInvestigateAlertTimes(t *testing.T) {
 					t.Errorf("%d queries, want %d:\n%s", len(s.queries), tt.queries, got)
 				}
 				if tt.queries > 0 {
-					checkContains(t, got, "bytes (the alert has no metric")
+					checkContains(t, got, "bytes (as the metric of the alert is unknown")
 				}
 			})
 		})
@@ -293,7 +308,7 @@ func TestInvestigateAlertErrors(t *testing.T) {
 	for _, bad := range []map[string]any{
 		{}, {"alert_id": ""}, {"alert_id": ".."}, {"alert_id": 7},
 		{"alert_id": "x1", "lead_in_minutes": 4}, {"alert_id": "x1", "offset_seconds": 3600},
-		{"alert_id": "x1", "dimensions": "a,b,c"}, {"alert_id": "x1", "dimensions": 7},
+		{"alert_id": "x1", "dimensions": "a,b,c"}, {"alert_id": "x1", "dimensions": 7}, {"alert_id": "x1", "metric": "fps"},
 	} {
 		f := &fakeKentik{}
 		if res := f.call(t, "kentik_investigate_alert", bad); !res.IsError || len(f.requests) != 0 {
@@ -310,5 +325,91 @@ func TestInvestigateAlertErrors(t *testing.T) {
 	res := f.call(t, "kentik_investigate_alert", map[string]any{"alert_id": "x1"})
 	if !res.IsError || !strings.Contains(text(t, res), fmt.Sprint("API error ", http.StatusNotFound)) {
 		t.Errorf("no error for an unknown alert: %s", text(t, res))
+	}
+}
+
+// TestInvestigateAlertActivation checks that the window includes when the
+// alert activated, even if that was long after its first trigger.
+func TestInvestigateAlertActivation(t *testing.T) {
+	for end, want := range map[string]string{
+		"2025-03-08T11:00:00Z": "Current: 2025-03-07 11:00:00 to 2025-03-08 11:00:00",
+		"2025-03-20T12:00:00Z": "Current: 2025-03-08 10:00:00 to 2025-03-09 10:00:00",
+		"":                     "Current: 2025-03-07 11:00:00 to 2025-03-08 11:00:00",
+	} {
+		s := alertServer(fmt.Sprintf(`{"id":"x1","source":{"policyType":"POLICY_TYPE_TRAFFIC","id":"42"},"state":"ALERT_STATE_CLEAR",
+			"eventStartTimeAt":"2025-03-05T10:00:00Z","startTimeAt":"2025-03-08T10:00:00Z","endTimeAt":%q,
+			"flow":{"alertKeyDetails":{"AS_dst":{"extendedValue":"64500"}}}}`, end), "")
+		checkContains(t, text(t, s.callFlow(t, "kentik_investigate_alert", map[string]any{"alert_id": "x1"})), want, "longer than a day")
+	}
+}
+
+func TestInvestigateAlertDimensions(t *testing.T) {
+	const (
+		ips    = `"IP_src":{"extendedValue":"192.0.2.1"},"IP_dst":{"extendedValue":"192.0.2.9"}`
+		tuple  = ips + `,"Port_dst":{"extendedValue":"443"},"Proto":{"extendedValue":"6"}`
+		iface  = `,"InterfaceID_src":{"device":{"id":"1"},"interface":{"snmpId":"7"}}`
+		source = `,"Port_src":{"extendedValue":"53"}`
+		geo    = `,"Geography_src":{"extendedValue":"DE"}`
+	)
+	for keys, want := range map[string][]string{
+		ips:                                  {"Port_dst", "InterfaceID_src"},
+		tuple:                                {"InterfaceID_src", "Port_src"},
+		tuple + iface:                        {"Port_src", "Geography_src"},
+		tuple + iface + source:               {"Geography_src"},
+		tuple + source + geo:                 {"InterfaceID_src", "i_device_id"},
+		tuple + iface + source + geo:         nil,
+		`"AS_src":{"extendedValue":"64500"}`: {"AS_dst", "Port_dst"},
+	} {
+		s := alertServer(flowAlert(keys), floodPolicy)
+		got := text(t, s.callFlow(t, "kentik_investigate_alert", map[string]any{"alert_id": "x1"}))
+		var dims []string
+		for _, q := range s.queries[1:] {
+			if d := dimension(q); !slices.Contains(dims, d) {
+				dims = append(dims, d)
+			}
+		}
+		if !slices.Equal(dims, want) {
+			t.Errorf("%s: compared by %v, want %v", keys, dims, want)
+		}
+		if want == nil {
+			checkContains(t, got, "Nothing was compared")
+		}
+	}
+}
+
+func TestInvestigateAlertMetric(t *testing.T) {
+	level := func(severity, conditions string) string {
+		return fmt.Sprintf(`{"severity":"SEVERITY_%s","flow":{"conditions":[%s]}}`, severity, conditions)
+	}
+	static := func(metric string) string { return fmt.Sprintf(`{"static":{"metric":%q,"value":1}}`, metric) }
+	const baseline = `{"baseline":{"percentage":"50"}}`
+	for _, tt := range []struct {
+		name, levels, metrics, arg string
+		metric, note               string
+	}{
+		// The values of the alert start with packets, and its severity is major.
+		{"condition", level("MINOR", static("in_bits")) + "," + level("MAJOR", baseline+","+static("bits")), "packets", "", "bytes", "from the condition"},
+		{"ratio", level("MAJOR", `{"ratio":{"lhsMetric":"out_bits","rhsMetric":"packets"}}`), "packets", "", "out_bytes", "from the condition"},
+		{"highest severity", level("CRITICAL", static("bits")), "packets", "", "bytes", "from the condition"},
+		{"no metric in condition", level("MAJOR", baseline), "bits", "", "bytes", "from the metrics of the policy"},
+		{"unsupported", level("MAJOR", static("unique_src_ip")), "", "", "packets", "**the alert's metric unique_src_ip cannot be queried"},
+		{"override", level("MAJOR", static("bits")), "", "in_packets", "in_packets", "as requested"},
+	} {
+		policy := strings.Replace(floodPolicy, `"name"`, `"levels":[`+tt.levels+`],"name"`, 1)
+		if tt.metrics != "" {
+			policy = strings.Replace(policy, `"dimensions"`, fmt.Sprintf(`"metrics":[%q],"dimensions"`, tt.metrics), 1)
+		}
+		args := map[string]any{"alert_id": "x1"}
+		if tt.arg != "" {
+			args["metric"] = tt.arg
+		}
+		s := alertServer(flowAlert(`"IP_dst":{"extendedValue":"192.0.2.9"}`), policy)
+		got := text(t, s.callFlow(t, "kentik_investigate_alert", args))
+		checkContains(t, got, fmt.Sprintf("- Metric: %s (%s", tt.metric, tt.note))
+		for _, q := range s.queries {
+			if q["metric"] != tt.metric {
+				t.Errorf("%s: queried %v", tt.name, q["metric"])
+			}
+		}
 	}
 }
