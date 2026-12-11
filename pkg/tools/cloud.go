@@ -248,7 +248,7 @@ func yesNo(b *bool) string {
 	return "no"
 }
 
-var secretPatterns = []struct {
+var cloudSecretPatterns = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
@@ -279,7 +279,7 @@ var (
 // redactSecrets removes what may be credentials from an error message of a
 // cloud provider. When in doubt, it removes too much.
 func redactSecrets(s string) string {
-	for _, p := range secretPatterns {
+	for _, p := range cloudSecretPatterns {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
 	s = bearerPattern.ReplaceAllStringFunc(s, func(m string) string {
