@@ -66,6 +66,8 @@ esac
 # Go refuses to install v2+ unless the module path ends in the major version.
 if ((major >= 2)) && ! grep -qE "^module .*/v$major\$" go.mod; then
   echo "v$major needs the module path in go.mod to end in /v$major" >&2
+  echo "If this is not meant to be a major release, label its pull request release:minor or release:patch and re-run." >&2
+  echo "For a commit without a pull request, push the next v$((major - 1)) tag on main to skip past it." >&2
   exit 1
 fi
 
