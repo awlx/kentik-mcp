@@ -2,17 +2,27 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   release:
+    # Manual runs release main only.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -22,16 +32,34 @@ jobs:
         with:
           fetch-depth: 0 # GoReleaser needs the tags
           persist-credentials: false
+      - name: Choose the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+          else
+            tag=$(scripts/next-version.sh "$BUMP")
+            # Local only: publishing the release creates the tag on GitHub.
+            if [[ -n $tag ]]; then git tag "$tag"; fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing: ${tag:-nothing}" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-go@v7
+        if: steps.version.outputs.tag != ''
         with:
           go-version-file: go.mod
           cache: false # don't build release binaries from a shared cache
       - name: Test
+        if: steps.version.outputs.tag != ''
         run: go test ./...
       - name: Build and publish
+        if: steps.version.outputs.tag != ''
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
           args: release --clean
         env:
+          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}

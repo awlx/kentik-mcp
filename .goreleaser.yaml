@@ -40,8 +40,29 @@ checksum:
   name_template: checksums.txt
 
 changelog:
-  use: github-native
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+  # Keep the first two groups in step with scripts/next-version.sh.
+  groups:
+    - title: Breaking changes
+      regexp: '^[0-9a-f]+ [a-z]+(\([^)]*\))?!: '
+      order: 0
+    - title: New features
+      regexp: '^[0-9a-f]+ (feat(\([^)]*\))?: |Add )'
+      order: 1
+    - title: Fixes
+      regexp: '^[0-9a-f]+ (fix(\([^)]*\))?: |Fix )'
+      order: 2
+    - title: Dependencies
+      regexp: '^[0-9a-f]+ (\w+\(deps[^)]*\): |Bump |Upgrade )'
+      order: 3
+    - title: Other changes
+      order: 999
 
 release:
+  target_commitish: "{{ .Commit }}"
   # Tags such as v1.2.0-rc1 are published as pre-releases.
   prerelease: auto

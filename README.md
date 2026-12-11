@@ -185,14 +185,17 @@ AI Advisor has additional limits: 4 requests/min for create/update, 60 requests/
 
 ## Releasing
 
-Push a version tag. The release workflow builds the binaries and publishes a GitHub release:
+Every merge to `main` that changes the Go code or its dependencies publishes a release, with release notes generated from the commits. The commit subjects since the last release choose the version:
 
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+| Commits since the last release | Version |
+|--------------------------------|---------|
+| `feat!: ...` (any type with `!`) or a `BREAKING CHANGE:` footer | major |
+| `feat: ...` or `Add ...` | minor |
+| Anything else | patch |
 
-Tags with a suffix such as `v1.0.0-rc1` become pre-releases.
+To choose the version yourself, run the **Release** workflow from the Actions tab, or push a tag. Tags with a suffix such as `v1.1.0-rc1` become pre-releases.
+
+A new major version also needs the module path in `go.mod` to end in `/v2`, `/v3` and so on. The release fails until it does.
 
 ## License
 
