@@ -3,13 +3,28 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/awlx/kentik-mcp/pkg/tools"
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// version returns the version Go stamped into the binary: the release tag for
+// release builds and "go install", or a pseudo-version for other git builds.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
+
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Println("kentik-mcp", version())
+		return
+	}
+
 	email := os.Getenv("KENTIK_EMAIL")
 	apiToken := os.Getenv("KENTIK_API_TOKEN")
 	region := os.Getenv("KENTIK_REGION")
@@ -33,7 +48,7 @@ func main() {
 
 	s := server.NewMCPServer(
 		"Kentik MCP Server",
-		"1.0.0",
+		version(),
 		server.WithToolCapabilities(false),
 		server.WithRecovery(),
 		server.WithInstructions("Kentik MCP Server provides access to the Kentik network observability platform. "+
