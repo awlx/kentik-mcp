@@ -18,8 +18,16 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_query_compare` | Compare traffic volume (bytes) vs flow rate (fps) side-by-side with skew analysis |
 | `kentik_query_toptalkers` | Quick top-talkers query by IP, ASN, port, country, or interface |
 | `kentik_compare_sites` | Compare the same metric across multiple sites side-by-side |
-| `kentik_capacity_plan` | Interface capacity report with utilization and threshold filtering |
+| `kentik_query_changes` | Find what changed: compare traffic with an earlier time window, e.g. a week ago |
+| `kentik_query_timeseries` | Query traffic over time, to see when a spike or drop started |
+| `kentik_capacity_plan` | Interface utilization relative to interface speed, with threshold filtering |
+| `kentik_list_capacity_plans` | List the capacity plans configured in Kentik |
+| `kentik_get_capacity_plan` | Get a capacity plan with utilization and runout dates |
 | `kentik_get_interface_counters` | Query per-interface bandwidth with description filtering |
+| `kentik_list_bgp_monitors` | List BGP monitors |
+| `kentik_get_bgp_monitor` | Get BGP monitor details |
+| `kentik_get_bgp_metrics` | Check the reachability and path changes of a prefix over time |
+| `kentik_get_bgp_routes` | Get origins, RPKI status, upstreams and AS paths of a prefix, and compare them with an earlier time |
 | `kentik_list_alerts` | List active alerts, alarms, and anomaly detections |
 | `kentik_list_dimensions` | List all available query dimensions with descriptions |
 | `kentik_save_context` | Save a named query context (device group + filters) for reuse |
@@ -157,6 +165,10 @@ Once connected, you can ask your LLM things like:
 - "Show me the top 10 destination ASNs by traffic on PNI links in the last 24 hours"
 - "What's the traffic breakdown by port on external links?"
 - "Query flows per second by destination port, filtered to transit links"
+- "Which links are more than 80% utilized?"
+- "Why is our transit traffic higher than last week?"
+- "When did the traffic spike to AS15169 start?"
+- "Did the BGP origin or paths of 192.0.2.0/24 change since yesterday?"
 - "What synthetic tests are configured?"
 - "Ask Kentik AI: How are my devices doing?"
 - "Which sites have the most devices?"
@@ -165,7 +177,7 @@ Once connected, you can ask your LLM things like:
 
 This MCP server covers:
 
-- **V6 APIs**: Devices, interfaces, users, sites, labels, flow tags, alerts, synthetic monitoring (tests, agents, results, traces), and AI Advisor
+- **V6 APIs**: Devices, interfaces, users, sites, labels, flow tags, alerts, capacity plans, BGP monitoring, synthetic monitoring (tests, agents, results, traces), and AI Advisor
 - **V5 Query API**: Flow data queries and Data Explorer URLs, for which Kentik offers no V6 equivalent
 
 Kentik designates the V6 Interface and Flow Tag APIs as alpha and the Device API as beta, so they may change.

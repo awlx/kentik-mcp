@@ -53,6 +53,7 @@ func main() {
 		server.WithRecovery(),
 		server.WithInstructions("Kentik MCP Server provides access to the Kentik network observability platform. "+
 			"Available capabilities: query network flow data (traffic by source/dest IP, AS, geography, protocol, etc.), "+
+			"compare traffic over time, find links that approach capacity, check the BGP reachability and paths of prefixes, "+
 			"list and inspect devices, interfaces, sites, labels, tags, and users, "+
 			"run and inspect synthetic monitoring tests, agents, and results, "+
 			"ask Kentik's AI Advisor natural language questions about your network. "+
