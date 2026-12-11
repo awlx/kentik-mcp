@@ -22,6 +22,7 @@ func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	registerInterfaceTools(s, client)
 	registerQueryTools(s, client)
 	registerTopTalkersTools(s, client)
+	registerPeeringTools(s, client)
 	registerMultiSiteTools(s, client)
 	registerCapacityPlanTools(s, client)
 	registerChangeTools(s, client)

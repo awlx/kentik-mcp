@@ -149,6 +149,7 @@ func TestLive(t *testing.T) {
 		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
 		"kentik_query_compare":          {"dimension": "AS_dst"},
 		"kentik_query_toptalkers":       {"rank_by": "dst_port", "port": 443},
+		"kentik_peering_candidates":     {},
 		"kentik_query_changes":          {"dimension": "AS_dst"},
 		"kentik_query_timeseries":       {"dimension": "AS_dst"},
 		"kentik_capacity_plan":          {},
