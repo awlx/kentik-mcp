@@ -33,7 +33,8 @@ const (
 		{"id":"3","deviceName":"old1","deviceSubtype":"router","deviceStatus":"D","site":{"siteName":"AMS"},"labels":[{"name":"border"}]}]}`
 )
 
-// fakeKentik answers requests by "METHOD URL" and records them.
+// fakeKentik answers requests by "METHOD URL" and records them. Like the real
+// API, it rejects flow queries that do not name devices.
 type fakeKentik struct {
 	responses map[string]string
 	requests  []string
@@ -57,6 +58,9 @@ func (f *fakeKentik) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, ok := f.responses[key]
 	if !ok {
 		status, resp = http.StatusNotFound, "no response for "+key
+	}
+	if (key == topXURL || key == queryURL) && !strings.Contains(body, `"device_name":"`) {
+		status, resp = http.StatusBadRequest, `{"error":"The device_name is required"}`
 	}
 	return &http.Response{
 		StatusCode: status,
@@ -121,13 +125,13 @@ func TestRequests(t *testing.T) {
 		{"kentik_list_alerts", nil, []string{alertsURL}},
 
 		// Flow queries have no V6 API.
-		{"kentik_query_data", query, []string{topXURL}},
-		{"kentik_query_compare", query, []string{topXURL, topXURL}},
-		{"kentik_query_url", query, []string{queryURL}},
+		{"kentik_query_data", query, []string{devicesURL, topXURL}},
+		{"kentik_query_compare", query, []string{devicesURL, topXURL, topXURL}},
+		{"kentik_query_url", query, []string{devicesURL, queryURL}},
 		{"kentik_query_toptalkers", map[string]any{"rank_by": "dst_asn", "device_label": "border"}, []string{devicesURL, topXURL}},
 		{"kentik_compare_sites", map[string]any{"sites": "AMS", "dimension": "AS_dst"}, []string{devicesURL, topXURL}},
-		{"kentik_capacity_plan", nil, []string{topXURL}},
-		{"kentik_get_interface_counters", map[string]any{"direction": "in"}, []string{topXURL}},
+		{"kentik_capacity_plan", nil, []string{devicesURL, topXURL}},
+		{"kentik_get_interface_counters", map[string]any{"direction": "in"}, []string{devicesURL, topXURL}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
@@ -280,7 +284,10 @@ func TestDeviceSelection(t *testing.T) {
 		"kentik_capacity_plan":          {},
 		"kentik_get_interface_counters": {},
 	}
-	const all, edge1 = `"all_selected":true`, `"all_selected":false,`
+	const (
+		all   = `"device_name":"edge1,core1"` // the active devices
+		edge1 = `"device_name":"edge1"`
+	)
 	tests := []struct {
 		name string
 		args map[string]any
@@ -319,7 +326,7 @@ func TestDeviceSelection(t *testing.T) {
 					}
 					queries++
 					body := f.bodies[i]
-					if !strings.Contains(body, tt.want) || (tt.want == edge1) != strings.Contains(body, `"device_name":"edge1"`) {
+					if !strings.Contains(body, tt.want) {
 						t.Errorf("wrong devices: %s", body)
 					}
 				}
@@ -406,6 +413,17 @@ func TestNumericNameFilters(t *testing.T) {
 		}
 		if res := f.call(t, tool, map[string]any{"interface_description_filter": true}); !res.IsError {
 			t.Errorf("%s: no error for invalid filter", tool)
+		}
+	}
+}
+
+// TestNoDevicesToQuery checks that there is no query if finding all devices
+// fails or finds none.
+func TestNoDevicesToQuery(t *testing.T) {
+	for _, devices := range []string{`{"devices":[]}`, strings.ReplaceAll(devicesJSON, `"V"`, `"D"`), "not JSON"} {
+		f := &fakeKentik{responses: map[string]string{devicesURL: devices, topXURL: `{}`}}
+		if res := f.call(t, "kentik_query_toptalkers", map[string]any{"rank_by": "dst_ip"}); !res.IsError || len(f.requests) != 1 {
+			t.Errorf("devices %s: ran a query: %v", devices, f.requests)
 		}
 	}
 }

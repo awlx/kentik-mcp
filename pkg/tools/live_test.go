@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -15,7 +16,8 @@ import (
 //
 //	KENTIK_LIVE_TEST=1 go test ./pkg/tools -run TestLive -v
 //
-// It makes about 20 requests, and logs counts and device statuses only.
+// It changes nothing, but generates a Data Explorer link. It makes about 35
+// requests, and logs counts and device statuses only, unless a tool fails.
 func TestLive(t *testing.T) {
 	if os.Getenv("KENTIK_LIVE_TEST") == "" {
 		t.Skip("KENTIK_LIVE_TEST is not set")
@@ -129,9 +131,20 @@ func TestLive(t *testing.T) {
 	t.Run("alerts", func(t *testing.T) {
 		call(t, "kentik_list_alerts", map[string]any{"lookback_minutes": 1440})
 	})
-	t.Run("queries", func(t *testing.T) {
-		query := map[string]any{"metric": "bytes", "dimension": "AS_dst"}
-		call(t, "kentik_query_data", query)
-		call(t, "kentik_query_url", query)
-	})
+	// Flow queries, of all devices. Run them all, as they can fail separately.
+	for tool, args := range map[string]map[string]any{
+		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_compare":          {"dimension": "AS_dst"},
+		"kentik_query_toptalkers":       {"rank_by": "dst_port", "port": 443},
+		"kentik_capacity_plan":          {},
+		"kentik_get_interface_counters": {},
+		"kentik_query_url":              {"metric": "bytes", "dimension": "AS_dst"},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			// Some tools report errors as part of the result.
+			if got := call(t, tool, args); strings.Contains(got, "API error") {
+				t.Error(got)
+			}
+		})
+	}
 }

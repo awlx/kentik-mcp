@@ -377,8 +377,8 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 }
 
 // withDevices determines the devices to query from the request, and passes
-// them to h as comma-separated names. They are empty to query all devices,
-// which must not happen if the request asked for fewer.
+// them to h as comma-separated names. If the request does not name any, these
+// are all active devices.
 func withDevices(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		devices, warning, err := requestedDevices(client, request)
@@ -393,12 +393,12 @@ func withDevices(client *kentik.Client, h func(ctx context.Context, request mcp.
 	}
 }
 
-// selectDevices limits query to devices, as passed by withDevices.
+// selectDevices limits query to devices, as passed by withDevices. It names
+// them even to query all, as the API otherwise fails with "The device_name is
+// required", despite all_selected.
 func selectDevices(query map[string]interface{}, devices string) {
-	query["all_selected"] = devices == ""
-	if devices != "" {
-		query["device_name"] = devices
-	}
+	query["all_selected"] = false
+	query["device_name"] = devices
 }
 
 func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
@@ -442,7 +442,14 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 			return "", "", errors.New("all_selected is false, but no devices were given")
 		}
 	}
-	return "", "", nil
+	names, warning, err := resolveDevices(client, func(device) bool { return true })
+	if err != nil {
+		return "", warning, fmt.Errorf("failed to find devices to query: %w", err)
+	}
+	if len(names) == 0 {
+		return "", warning, errors.New("there are no devices to query")
+	}
+	return strings.Join(names, ","), warning, nil
 }
 
 // optionalString gets an argument that is empty if absent. Unlike when
