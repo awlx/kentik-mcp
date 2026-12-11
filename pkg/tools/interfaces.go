@@ -48,7 +48,7 @@ func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", interfacesPath+"?filters.deviceIds="+url.QueryEscape(deviceID), nil)
+		data, err := client.V6(ctx, "GET", interfacesPath+"?filters.deviceIds="+url.QueryEscape(deviceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
@@ -61,7 +61,7 @@ func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 		if len(resp.Interfaces) == 0 {
 			// The filter also matches nothing if the device does not exist.
-			if _, err := client.V6("GET", devicesPath+"/"+url.PathEscape(deviceID), nil); err != nil {
+			if _, err := client.V6(ctx, "GET", devicesPath+"/"+url.PathEscape(deviceID), nil); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
 			}
 		}
@@ -77,11 +77,11 @@ type deviceInterfaceResult struct {
 
 func makeListAllInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, warning, err := listDevices(client)
+		devices, warning, err := listDevices(ctx, client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
-		data, err := client.V6("GET", interfacesPath, nil)
+		data, err := client.V6(ctx, "GET", interfacesPath, nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
@@ -135,7 +135,7 @@ func makeGetInterfaceHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", interfacesPath+"/"+url.PathEscape(interfaceID), nil)
+		data, err := client.V6(ctx, "GET", interfacesPath+"/"+url.PathEscape(interfaceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get interface: %v", err)), nil
 		}

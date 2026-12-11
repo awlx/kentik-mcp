@@ -363,7 +363,7 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.Query("/topXdata", body)
+		data, err := client.Query(ctx, "/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to query data: %v", err)), nil
 		}
@@ -383,7 +383,7 @@ func withDevices(client *kentik.Client, h func(ctx context.Context, request mcp.
 
 func withRequestedDevices(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, warning, err := requestedDevices(client, request)
+		devices, warning, err := requestedDevices(ctx, client, request)
 		if err != nil {
 			return addWarning(mcp.NewToolResultError(err.Error()), warning), nil
 		}
@@ -403,7 +403,7 @@ func selectDevices(query map[string]interface{}, devices string) {
 	query["device_name"] = devices
 }
 
-func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
+func requestedDevices(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
 	values := make(map[string]string)
 	for _, key := range []string{"site_name", "device_label", "device_name"} {
 		if values[key], err = optionalString(request, key); err != nil {
@@ -413,7 +413,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 
 	for _, r := range []struct {
 		key     string
-		resolve func(*kentik.Client, string) ([]string, string, error)
+		resolve func(context.Context, *kentik.Client, string) ([]string, string, error)
 	}{
 		{"site_name", resolveDevicesBySite},
 		{"device_label", resolveDevicesByLabel},
@@ -422,7 +422,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 		if value == "" {
 			continue
 		}
-		names, warning, err := r.resolve(client, value)
+		names, warning, err := r.resolve(ctx, client, value)
 		if err != nil {
 			return "", warning, fmt.Errorf("failed to resolve %s '%s': %w", r.key, value, err)
 		}
@@ -444,7 +444,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 			return "", "", errors.New("all_selected is false, but no devices were given")
 		}
 	}
-	names, warning, err := resolveDevices(client, func(device) bool { return true })
+	names, warning, err := resolveDevices(ctx, client, func(device) bool { return true })
 	if err != nil {
 		return "", warning, fmt.Errorf("failed to find devices to query: %w", err)
 	}
@@ -477,17 +477,17 @@ func optionalFilter(request mcp.CallToolRequest, key string) (string, error) {
 }
 
 // resolveDevicesBySite returns the names of active devices matching the site.
-func resolveDevicesBySite(client *kentik.Client, siteName string) (names []string, warning string, err error) {
+func resolveDevicesBySite(ctx context.Context, client *kentik.Client, siteName string) (names []string, warning string, err error) {
 	siteName = strings.ToLower(siteName)
-	return resolveDevices(client, func(d device) bool {
+	return resolveDevices(ctx, client, func(d device) bool {
 		return strings.Contains(strings.ToLower(d.Site.Name), siteName)
 	})
 }
 
 // resolveDevicesByLabel returns the names of active devices matching the label.
-func resolveDevicesByLabel(client *kentik.Client, label string) (names []string, warning string, err error) {
+func resolveDevicesByLabel(ctx context.Context, client *kentik.Client, label string) (names []string, warning string, err error) {
 	label = strings.ToLower(label)
-	return resolveDevices(client, func(d device) bool {
+	return resolveDevices(ctx, client, func(d device) bool {
 		for _, l := range d.Labels {
 			if strings.Contains(strings.ToLower(l.Name), label) {
 				return true
@@ -497,8 +497,8 @@ func resolveDevicesByLabel(client *kentik.Client, label string) (names []string,
 	})
 }
 
-func resolveDevices(client *kentik.Client, match func(device) bool) (names []string, warning string, err error) {
-	devices, warning, err := listDevices(client)
+func resolveDevices(ctx context.Context, client *kentik.Client, match func(device) bool) (names []string, warning string, err error) {
+	devices, warning, err := listDevices(ctx, client)
 	if err != nil {
 		return nil, "", err
 	}
@@ -544,11 +544,11 @@ func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 
 		// Run both queries
-		bytesData, err := client.Query("/topXdata", mkBody(bytesQuery))
+		bytesData, err := client.Query(ctx, "/topXdata", mkBody(bytesQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Bytes query failed: %v", err)), nil
 		}
-		fpsData, err := client.Query("/topXdata", mkBody(fpsQuery))
+		fpsData, err := client.Query(ctx, "/topXdata", mkBody(fpsQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("FPS query failed: %v", err)), nil
 		}
@@ -911,7 +911,7 @@ func makeQueryURLHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.Query("/url", body)
+		data, err := client.Query(ctx, "/url", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get query URL: %v", err)), nil
 		}

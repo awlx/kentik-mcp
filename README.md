@@ -206,7 +206,7 @@ Kentik applies rate limits per customer. Key limits:
 
 AI Advisor has additional limits: 4 requests/min for create/update, 60 requests/min for polling.
 
-If Kentik rejects a request because of a rate limit, the server waits and retries it up to 4 times, for about 30 seconds in total unless Kentik asks for more. It fails right away if Kentik asks to wait for more than 30 seconds.
+If Kentik rejects a request because of a rate limit, the server waits and retries it. It waits for up to 30 seconds per tool call, and fails right away if Kentik asks to wait for longer.
 
 ## Releasing
 

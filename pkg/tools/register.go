@@ -1,12 +1,23 @@
 package tools
 
 import (
+	"context"
+
 	"github.com/awlx/kentik-mcp/pkg/kentik"
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
 // RegisterAll registers every Kentik tool on the given MCP server.
 func RegisterAll(s *server.MCPServer, client *kentik.Client) {
+	// Requests of the same tool call wait for rate limits together, as the
+	// MCP client waits for all of them.
+	s.Use(func(h server.ToolHandlerFunc) server.ToolHandlerFunc {
+		return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return h(kentik.WithRetryBudget(ctx), request)
+		}
+	})
+
 	registerDeviceTools(s, client)
 	registerInterfaceTools(s, client)
 	registerQueryTools(s, client)

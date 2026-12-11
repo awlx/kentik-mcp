@@ -45,7 +45,7 @@ func registerTimeSeriesTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeQueryTimeSeriesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
-		text, err := queryTimeSeries(client, request, devices)
+		text, err := queryTimeSeries(ctx, client, request, devices)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -102,7 +102,7 @@ func (r flowRow) timeSeries() (points []point, interval int64) {
 	return points, interval
 }
 
-func queryTimeSeries(client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
+func queryTimeSeries(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
 	dimensions, err := requestedDimensions(request, "Traffic")
 	if err != nil {
 		return "", err
@@ -157,7 +157,7 @@ func queryTimeSeries(client *kentik.Client, request mcp.CallToolRequest, devices
 		{"name": "max_" + m.rate, "column": m.column, "fn": "max", "sample_rate": 1, "raw": true},
 	}
 
-	rows, err := topX(client, query)
+	rows, err := topX(ctx, client, query)
 	if err != nil {
 		return "", fmt.Errorf("query failed: %w", err)
 	}

@@ -84,7 +84,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Resolve devices for this site
-			devNames, warning, resolveErr := resolveDevicesBySite(client, site)
+			devNames, warning, resolveErr := resolveDevicesBySite(ctx, client, site)
 			if resolveErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Error: %v\n\n", site, resolveErr))
 				continue
@@ -122,7 +122,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 				},
 			}
 
-			data, queryErr := client.Query("/topXdata", body)
+			data, queryErr := client.Query(ctx, "/topXdata", body)
 			if queryErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Query failed: %v\n\n", site, queryErr))
 				continue

@@ -35,8 +35,8 @@ func (d device) active() bool { return d.Status == "V" }
 
 // listDevices fetches all devices, including inactive ones. The warning is set
 // if Kentik could not return some of them.
-func listDevices(client *kentik.Client) (devices []device, warning string, err error) {
-	data, err := client.V6("GET", devicesPath, nil)
+func listDevices(ctx context.Context, client *kentik.Client) (devices []device, warning string, err error) {
+	data, err := client.V6(ctx, "GET", devicesPath, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -119,7 +119,7 @@ func registerDeviceTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", devicesPath, nil)
+		data, err := client.V6(ctx, "GET", devicesPath, nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
@@ -133,7 +133,7 @@ func makeGetDeviceHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", devicesPath+"/"+url.PathEscape(deviceID), nil)
+		data, err := client.V6(ctx, "GET", devicesPath+"/"+url.PathEscape(deviceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
 		}
@@ -152,7 +152,7 @@ func formatJSON(data json.RawMessage) string {
 
 func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, warning, err := listDevices(client)
+		devices, warning, err := listDevices(ctx, client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}

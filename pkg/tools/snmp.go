@@ -103,7 +103,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.Query("/topXdata", body)
+			data, err := client.Query(ctx, "/topXdata", body)
 			results = append(results, queryResult{"Egress (out)", data, err})
 		}
 
@@ -114,7 +114,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.Query("/topXdata", body)
+			data, err := client.Query(ctx, "/topXdata", body)
 			results = append(results, queryResult{"Ingress (in)", data, err})
 		}
 

@@ -1,17 +1,51 @@
 package kentik
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-type roundTripper func(*http.Request) (*http.Response, error)
+// fakeAPI answers requests with statuses, the last of which repeats.
+type fakeAPI struct {
+	statuses   []int
+	retryAfter string
+	times      []time.Time
+	bodies     []string
+}
 
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f *fakeAPI) client() *Client {
+	return NewClient(Config{HTTPClient: &http.Client{Transport: f}})
+}
+
+func (f *fakeAPI) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	if r.Body != nil {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		f.bodies = append(f.bodies, string(b))
+	}
+	f.times = append(f.times, time.Now())
+	status := f.statuses[0]
+	if len(f.statuses) > 1 {
+		f.statuses = f.statuses[1:]
+	}
+	h := http.Header{}
+	if f.retryAfter != "" {
+		h.Set("Retry-After", f.retryAfter)
+	}
+	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+}
 
 func TestRetry(t *testing.T) {
 	const s = time.Second
@@ -36,33 +70,80 @@ func TestRetry(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var waits []time.Duration
-			requests := 0
-			c := NewClient(Config{
-				Sleep: func(d time.Duration) { waits = append(waits, d) },
-				HTTPClient: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
-					body, _ := io.ReadAll(r.Body)
-					if string(body) != `{"a":1}` {
-						t.Errorf("request %d has body %q", requests, body)
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeAPI{statuses: tt.statuses, retryAfter: tt.retryAfter}
+				_, err := f.client().Query(t.Context(), "/topXdata", map[string]int{"a": 1})
+				if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+					t.Errorf("error %v, want %q", err, tt.wantErr)
+				}
+				var waits []time.Duration
+				for i := 1; i < len(f.times); i++ {
+					waits = append(waits, f.times[i].Sub(f.times[i-1]))
+				}
+				if !slices.Equal(waits, tt.want) {
+					t.Errorf("waits %v, want %v", waits, tt.want)
+				}
+				for _, body := range f.bodies {
+					if body != `{"a":1}` {
+						t.Errorf("wrong body %q", body)
 					}
-					status := tt.statuses[min(requests, len(tt.statuses)-1)]
-					requests++
-					h := http.Header{}
-					if tt.retryAfter != "" {
-						h.Set("Retry-After", tt.retryAfter)
-					}
-					return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader("{}"))}, nil
-				})},
+				}
 			})
-			_, err := c.Query("/topXdata", map[string]int{"a": 1})
-			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
-				t.Errorf("error %v, want %q", err, tt.wantErr)
-			}
-			if !slices.Equal(waits, tt.want) || requests != len(tt.want)+1 {
-				t.Errorf("%d requests, waits %v, want %v", requests, waits, tt.want)
-			}
 		})
 	}
+}
+
+// TestRetryBudget checks that requests of the same context wait for a limited
+// time in total, and are not sent after that.
+func TestRetryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeAPI{statuses: []int{429}}
+		c := f.client()
+		ctx := WithRetryBudget(t.Context())
+		start := time.Now()
+		for range 6 {
+			if _, err := c.Query(ctx, "/topXdata", nil); err == nil || !strings.Contains(err.Error(), "rate limit") {
+				t.Errorf("error %v", err)
+			}
+		}
+		if d := time.Since(start); d != 30*time.Second || len(f.times) != 5 {
+			t.Errorf("%d requests in %v", len(f.times), d)
+		}
+		// Another tool call has its own budget.
+		f.statuses = []int{200}
+		if _, err := c.Query(WithRetryBudget(t.Context()), "/topXdata", nil); err != nil {
+			t.Error(err)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeAPI{statuses: []int{429, 200, 429, 429, 429}, retryAfter: "12"}
+		c := f.client()
+		ctx := WithRetryBudget(t.Context())
+		start := time.Now()
+		if _, err := c.Query(ctx, "/topXdata", nil); err != nil {
+			t.Error(err)
+		}
+		if _, err := c.Query(ctx, "/topXdata", nil); err == nil {
+			t.Error("waited for too long")
+		}
+		if d := time.Since(start); d != 24*time.Second {
+			t.Errorf("waited %v", d)
+		}
+	})
+}
+
+func TestRetryCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeAPI{statuses: []int{429}}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := f.client().Query(ctx, "/topXdata", nil)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 3*time.Second || len(f.times) != 2 {
+			t.Errorf("%d requests in %v: %v", len(f.times), time.Since(start), err)
+		}
+	})
 }
 
 func TestParseRetryAfterDate(t *testing.T) {

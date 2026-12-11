@@ -44,7 +44,7 @@ func registerContextTools(s *server.MCPServer) {
 			mcp.Description("Human-readable description of what this context covers."),
 		),
 		mcp.WithString("device_names",
-			mcp.Description("Comma-delimited device names to save."),
+			mcp.Description("Comma-delimited device names to save. Only one of device_names, site_name and device_label can be saved."),
 		),
 		mcp.WithString("site_name",
 			mcp.Description("Site name to save."),
@@ -105,6 +105,9 @@ func loadContexts() (*QueryContextFile, error) {
 	if err := json.Unmarshal(data, &cf); err != nil {
 		return nil, err
 	}
+	for i := range cf.Contexts {
+		cf.Contexts[i].Name = strings.TrimSpace(cf.Contexts[i].Name)
+	}
 	return &cf, nil
 }
 
@@ -114,6 +117,23 @@ func saveContexts(cf *QueryContextFile) error {
 		return err
 	}
 	return os.WriteFile(contextFilePath(), data, 0644)
+}
+
+// checkDevices fails if the context selects devices in several ways, as queries
+// only support one at a time.
+func (qc QueryContext) checkDevices() error {
+	var selectors []string
+	for _, s := range []struct{ name, value string }{
+		{"device_names", qc.DeviceNames}, {"site_name", qc.SiteName}, {"device_label", qc.DeviceLabel},
+	} {
+		if s.value != "" {
+			selectors = append(selectors, s.name)
+		}
+	}
+	if len(selectors) > 1 {
+		return fmt.Errorf("context '%s' selects devices by %s, but a context can only use one of them", qc.Name, strings.Join(selectors, " and "))
+	}
+	return nil
 }
 
 // getContext returns a saved context by name.
@@ -180,6 +200,11 @@ func withContext(parts contextParts, h server.ToolHandlerFunc) server.ToolHandle
 		}
 		// Each of them selects devices, so any overrides them all.
 		overridden := given("device_name") || given("site_name") || given("device_label")
+		if parts&contextDevices != 0 && !overridden {
+			if err := qc.checkDevices(); err != nil { // saved by an older version
+				return mcp.NewToolResultError(err.Error() + ". Save it again."), nil
+			}
+		}
 		filters := map[string]string{
 			"dst_connect_type": qc.DstConnectType,
 			"src_connect_type": qc.SrcConnectType,
@@ -248,6 +273,9 @@ func makeSaveContextHandler() server.ToolHandlerFunc {
 			if *field, err = optionalString(request, key); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+		}
+		if err := qc.checkDevices(); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 		if _, err := buildFilters(request); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil

@@ -51,7 +51,7 @@ func registerBGPTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListBGPMonitorsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", bgpPath+"/monitors", nil)
+		data, err := client.V6(ctx, "GET", bgpPath+"/monitors", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list BGP monitors: %v", err)), nil
 		}
@@ -74,7 +74,7 @@ func makeGetBGPMonitorHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", bgpPath+"/monitors/"+url.PathEscape(id), nil)
+		data, err := client.V6(ctx, "GET", bgpPath+"/monitors/"+url.PathEscape(id), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get BGP monitor: %v", err)), nil
 		}
@@ -131,7 +131,7 @@ func optionalBool(request mcp.CallToolRequest, key string, def bool) (bool, erro
 
 func makeGetBGPMetricsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		text, err := bgpMetrics(client, request)
+		text, err := bgpMetrics(ctx, client, request)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -139,7 +139,7 @@ func makeGetBGPMetricsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	}
 }
 
-func bgpMetrics(client *kentik.Client, request mcp.CallToolRequest) (string, error) {
+func bgpMetrics(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest) (string, error) {
 	target, err := requestedPrefix(request)
 	if err != nil {
 		return "", err
@@ -160,7 +160,7 @@ func bgpMetrics(client *kentik.Client, request mcp.CallToolRequest) (string, err
 		return "", err
 	}
 
-	data, err := client.V6("POST", bgpPath+"/metrics", map[string]interface{}{
+	data, err := client.V6(ctx, "POST", bgpPath+"/metrics", map[string]interface{}{
 		"startTime":      start.UTC().Format(time.RFC3339),
 		"endTime":        end.UTC().Format(time.RFC3339),
 		"target":         target,
@@ -294,7 +294,7 @@ func (r bgpRoute) viewpoint() string {
 
 func makeGetBGPRoutesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		text, err := bgpRoutes(client, request)
+		text, err := bgpRoutes(ctx, client, request)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -302,7 +302,7 @@ func makeGetBGPRoutesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	}
 }
 
-func bgpRoutes(client *kentik.Client, request mcp.CallToolRequest) (string, error) {
+func bgpRoutes(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest) (string, error) {
 	target, err := requestedPrefix(request)
 	if err != nil {
 		return "", err
@@ -329,7 +329,7 @@ func bgpRoutes(client *kentik.Client, request mcp.CallToolRequest) (string, erro
 
 	names := make(map[string]string) // by ASN
 	get := func(t time.Time) ([]bgpRoute, error) {
-		data, err := client.V6("POST", bgpPath+"/routes", map[string]interface{}{
+		data, err := client.V6(ctx, "POST", bgpPath+"/routes", map[string]interface{}{
 			"time":           t.UTC().Format(time.RFC3339),
 			"target":         target,
 			"includeCovered": covered,

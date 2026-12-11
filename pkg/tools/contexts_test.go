@@ -147,6 +147,7 @@ func TestSaveInvalidContext(t *testing.T) {
 	tempHome(t)
 	for _, bad := range []map[string]any{
 		{"name": " "}, {"name": "x", "site_name": 7}, {"name": "x", "filters_json": "{"}, {"name": "x", "port": ","},
+		{"name": "x", "site_name": "ams", "device_label": "border"}, {"name": "x", "site_name": "ams", "device_names": "edge1"},
 	} {
 		if res := newFlowServer().callFlow(t, "kentik_save_context", bad); !res.IsError {
 			t.Errorf("saved %v", bad)
@@ -181,4 +182,37 @@ func TestDirectionalMetrics(t *testing.T) {
 			checkContains(t, table, want.value, "100.0")
 		}
 	}
+}
+
+// TestOldContexts checks contexts that older versions could save.
+func TestOldContexts(t *testing.T) {
+	home := tempHome(t)
+	contexts := `{"contexts":[{"name":"spaces ","site_name":"ams"},{"name":"several","site_name":"ams","device_label":"border"}]}`
+	if err := os.WriteFile(filepath.Join(home, ".kentik-mcp-contexts.json"), []byte(contexts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	query := func(args map[string]any) (*flowServer, string, bool) {
+		s := newFlowServer()
+		args["metric"], args["dimension"] = "bytes", "AS_dst"
+		res := s.callFlow(t, "kentik_query_data", args)
+		return s, text(t, res), res.IsError
+	}
+
+	if s, got, isErr := query(map[string]any{"context_name": "spaces "}); isErr || s.queries[0]["device_name"] != "edge1" {
+		t.Errorf("context with spaces: %s", got)
+	}
+	s, got, isErr := query(map[string]any{"context_name": "several"})
+	if !isErr || len(s.queries) != 0 {
+		t.Errorf("context with several selectors: %s", got)
+	}
+	checkContains(t, got, "site_name and device_label")
+	// They do not matter if overridden.
+	if _, got, isErr := query(map[string]any{"context_name": "several", "device_name": "core1"}); isErr {
+		t.Errorf("overridden selectors: %s", got)
+	}
+
+	if res := newFlowServer().callFlow(t, "kentik_delete_context", map[string]any{"name": "spaces "}); res.IsError {
+		t.Errorf("delete: %s", text(t, res))
+	}
+	checkAbsent(t, text(t, newFlowServer().callFlow(t, "kentik_list_contexts", nil)), "spaces")
 }

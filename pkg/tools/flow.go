@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,8 +82,8 @@ func (r flowRow) float(name string) float64 {
 }
 
 // topX runs a flow query.
-func topX(client *kentik.Client, query map[string]interface{}) ([]flowRow, error) {
-	data, err := client.Query("/topXdata", map[string]interface{}{
+func topX(ctx context.Context, client *kentik.Client, query map[string]interface{}) ([]flowRow, error) {
+	data, err := client.Query(ctx, "/topXdata", map[string]interface{}{
 		"queries": []map[string]interface{}{
 			{"query": query, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 		},

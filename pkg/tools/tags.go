@@ -28,7 +28,7 @@ func registerTagTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListTagsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", "/flow_tag/v202404alpha1/tag", nil)
+		data, err := client.V6(ctx, "GET", "/flow_tag/v202404alpha1/tag", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list tags: %v", err)), nil
 		}
@@ -42,7 +42,7 @@ func makeGetTagHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", "/flow_tag/v202404alpha1/tag/"+url.PathEscape(tagID), nil)
+		data, err := client.V6(ctx, "GET", "/flow_tag/v202404alpha1/tag/"+url.PathEscape(tagID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get tag: %v", err)), nil
 		}

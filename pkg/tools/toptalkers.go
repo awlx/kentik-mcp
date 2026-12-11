@@ -119,7 +119,7 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.Query("/topXdata", body)
+		data, err := client.Query(ctx, "/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Query failed: %v", err)), nil
 		}
