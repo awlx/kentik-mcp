@@ -89,7 +89,7 @@ func TestAIAdvisor(t *testing.T) {
 			return 200, `{"id":"s1","status":"SESSION_STATUS_COMPLETED","messages":[{"finalAnswer":"42"}]}`
 		}, "42", 6 * time.Second},
 		{"timeout", func(int) (int, string) { return 200, `{"id":"s1"}` }, "timed out after 1m30s. Session ID: s1", 90 * time.Second},
-		{"rate limited", func(int) (int, string) { return 429, "" }, "rate limit of Kentik exceeded, retry later: API error 429: . Session ID: s1", 32 * time.Second},
+		{"rate limited", func(int) (int, string) { return 429, "" }, "rate limit of Kentik exceeded, retry later: API error 429. Session ID: s1", 32 * time.Second},
 		{"sometimes rate limited", func(n int) (int, string) {
 			if n%4 == 0 && n < 50 {
 				return 429, ""

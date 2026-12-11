@@ -216,3 +216,34 @@ func TestOldContexts(t *testing.T) {
 	}
 	checkAbsent(t, text(t, newFlowServer().callFlow(t, "kentik_list_contexts", nil)), "spaces")
 }
+
+// TestContextAllFilters checks that every filter of the query tools is saved
+// and applied, so that a context never queries more than intended.
+func TestContextAllFilters(t *testing.T) {
+	tempHome(t)
+	saveContext(t, map[string]any{
+		"name": "all", "src_ip": "192.0.2.0/24", "dst_ip": "198.51.100.7", "protocol": 17,
+		"port": 53, "src_as": "64500", "dst_as": "64501", "src_connect_type": "transit", "dst_connect_type": "ix",
+	})
+	s := newFlowServer()
+	s.callFlow(t, "kentik_query_data", map[string]any{"metric": "bytes", "dimension": "AS_dst", "context_name": "all"})
+	if len(s.queries) == 0 {
+		t.Fatal("no queries")
+	}
+	checkContains(t, fmt.Sprint(s.queries[0]["filters_obj"]),
+		"inet_src_addr filterValue:192.0.2.0/24", "inet_dst_addr filterValue:198.51.100.7", "protocol filterValue:17",
+		"filterValue:53", "filterValue:64500", "filterValue:64501", "filterValue:transit", "filterValue:ix")
+	checkContains(t, text(t, newFlowServer().callFlow(t, "kentik_list_contexts", nil)),
+		"src_ip: `192.0.2.0/24`", "dst_ip: `198.51.100.7`", "protocol: `17`")
+	if res := newFlowServer().callFlow(t, "kentik_save_context", map[string]any{"name": "x", "src_ip": ","}); !res.IsError {
+		t.Error("saved an empty IP filter")
+	}
+}
+
+func TestCompareSitesMetric(t *testing.T) {
+	s := newFlowServer()
+	res := s.callFlow(t, "kentik_compare_sites", map[string]any{"sites": "AMS", "dimension": "AS_dst", "metric": "client_latency"})
+	if !res.IsError || len(s.queries) != 0 {
+		t.Errorf("%d queries: %s", len(s.queries), text(t, res))
+	}
+}

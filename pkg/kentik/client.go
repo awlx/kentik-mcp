@@ -117,6 +117,9 @@ func (c *Client) doRequest(ctx context.Context, method, url string, body interfa
 	if !ok {
 		budget = &retryBudget{left: maxRetryWait}
 	}
+	// Requests of every method are retried, including POSTs that start
+	// something such as an AI Advisor chat. This assumes that Kentik rejects a
+	// request with 429 before acting on it, as rate limiters do.
 	for delay := firstRetryDelay; ; delay *= 2 {
 		if err := budget.exhausted(); err != nil {
 			return nil, err
@@ -167,10 +170,26 @@ func (c *Client) send(ctx context.Context, method, url string, body []byte) (dat
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
+		return nil, resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), apiError(resp.StatusCode, respBody)
 	}
 
 	return json.RawMessage(respBody), resp.StatusCode, 0, nil
+}
+
+// maxErrorBody is how much of an error response is shown, as it may be a
+// large HTML page of a proxy.
+const maxErrorBody = 500
+
+// apiError describes an error response.
+func apiError(status int, body []byte) error {
+	text := strings.TrimSpace(strings.ToValidUTF8(string(body), ""))
+	if text == "" {
+		return fmt.Errorf("API error %d", status)
+	}
+	if r := []rune(text); len(r) > maxErrorBody {
+		text = string(r[:maxErrorBody]) + "..."
+	}
+	return fmt.Errorf("API error %d: %s", status, text)
 }
 
 // parseRetryAfter parses a Retry-After header, which holds seconds or a date.

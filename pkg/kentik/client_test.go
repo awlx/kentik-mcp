@@ -154,3 +154,19 @@ func TestParseRetryAfterDate(t *testing.T) {
 		t.Errorf("past date: %v", got)
 	}
 }
+
+// TestAPIError checks that error responses are shown in short.
+func TestAPIError(t *testing.T) {
+	long := strings.Repeat("x", 600)
+	for _, tt := range []struct{ body, want string }{
+		{"", "API error 502"},
+		{" \n", "API error 502"},
+		{`{"error":"bad"}`, `API error 502: {"error":"bad"}`},
+		{long, "API error 502: " + long[:500] + "..."},
+		{strings.Repeat("ä", 600), "API error 502: " + strings.Repeat("ä", 500) + "..."},
+	} {
+		if got := apiError(502, []byte(tt.body)).Error(); got != tt.want {
+			t.Errorf("body %.20q: got %.40q, want %.40q", tt.body, got, tt.want)
+		}
+	}
+}

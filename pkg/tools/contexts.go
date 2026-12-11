@@ -25,6 +25,9 @@ type QueryContext struct {
 	Port           string   `json:"port,omitempty"`
 	DstAS          string   `json:"dst_as,omitempty"`
 	SrcAS          string   `json:"src_as,omitempty"`
+	SrcIP          string   `json:"src_ip,omitempty"`
+	DstIP          string   `json:"dst_ip,omitempty"`
+	Protocol       string   `json:"protocol,omitempty"`
 	FiltersJSON    string   `json:"filters_json,omitempty"`
 	Tags           []string `json:"tags,omitempty"`
 }
@@ -66,6 +69,15 @@ func registerContextTools(s *server.MCPServer) {
 		),
 		mcp.WithString("src_as",
 			mcp.Description("Source AS filter to save."),
+		),
+		mcp.WithString("src_ip",
+			mcp.Description("Source IP or CIDR filter to save."),
+		),
+		mcp.WithString("dst_ip",
+			mcp.Description("Destination IP or CIDR filter to save."),
+		),
+		mcp.WithString("protocol",
+			mcp.Description("IP protocol number filter to save, e.g. 6 for TCP."),
 		),
 		mcp.WithString("filters_json",
 			mcp.Description("Raw JSON of complex filters to save, as for kentik_query_data."),
@@ -211,6 +223,9 @@ func withContext(parts contextParts, h server.ToolHandlerFunc) server.ToolHandle
 			"port":             qc.Port,
 			"dst_as":           qc.DstAS,
 			"src_as":           qc.SrcAS,
+			"src_ip":           qc.SrcIP,
+			"dst_ip":           qc.DstIP,
+			"protocol":         qc.Protocol,
 			"filters_json":     qc.FiltersJSON,
 		}
 		var warnings []string
@@ -280,20 +295,21 @@ func makeSaveContextHandler() server.ToolHandlerFunc {
 		if _, err := buildFilters(request); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if qc.SrcAS, err = optionalFilter(request, "src_as"); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if qc.DstConnectType, err = optionalFilter(request, "dst_connect_type"); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if qc.SrcConnectType, err = optionalFilter(request, "src_connect_type"); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if qc.Port, err = optionalFilter(request, "port"); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if qc.DstAS, err = optionalFilter(request, "dst_as"); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+		// Each filter that buildFilters accepts must be saved, or a query
+		// with the context would silently be broader than intended.
+		for key, field := range map[string]*string{
+			"src_connect_type": &qc.SrcConnectType,
+			"dst_connect_type": &qc.DstConnectType,
+			"src_ip":           &qc.SrcIP,
+			"dst_ip":           &qc.DstIP,
+			"port":             &qc.Port,
+			"protocol":         &qc.Protocol,
+			"src_as":           &qc.SrcAS,
+			"dst_as":           &qc.DstAS,
+		} {
+			if *field, err = optionalFilter(request, key); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 		}
 
 		cf, err := loadContexts()
@@ -363,6 +379,13 @@ func makeListContextsHandler() server.ToolHandlerFunc {
 			}
 			if c.SrcAS != "" {
 				sb.WriteString(fmt.Sprintf("- src_as: `%s`\n", c.SrcAS))
+			}
+			for _, f := range []struct{ key, value string }{
+				{"src_ip", c.SrcIP}, {"dst_ip", c.DstIP}, {"protocol", c.Protocol},
+			} {
+				if f.value != "" {
+					sb.WriteString(fmt.Sprintf("- %s: `%s`\n", f.key, f.value))
+				}
 			}
 			if c.FiltersJSON != "" {
 				sb.WriteString(fmt.Sprintf("- filters_json: `%s`\n", c.FiltersJSON))

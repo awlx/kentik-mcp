@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -74,7 +75,7 @@ func makeAIAdvisorHandler(client *kentik.Client) server.ToolHandlerFunc {
 				break
 			}
 
-			pollData, pollErr := client.V6(pollCtx, "GET", fmt.Sprintf("/ai_advisor/v202511/chat/%s", resp.ID), nil)
+			pollData, pollErr := client.V6(pollCtx, "GET", "/ai_advisor/v202511/chat/"+url.PathEscape(resp.ID), nil)
 			if pollErr != nil {
 				if pollCtx.Err() != nil {
 					break
