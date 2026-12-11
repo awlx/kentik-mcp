@@ -46,7 +46,10 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if th, err := request.RequireFloat("utilization_threshold"); err == nil {
 			threshold = th
 		}
-		ifDescFilter, _ := request.RequireString("interface_description_filter")
+		ifDescFilter, err := optionalFilter(request, "interface_description_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Query egress traffic by source interface
 		topx := 250

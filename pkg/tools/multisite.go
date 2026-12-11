@@ -72,6 +72,11 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			sites[i] = strings.TrimSpace(sites[i])
 		}
 
+		filtersObj, err := buildFilters(request)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("## Site Comparison: %s\n\n", strings.Join(sites, " vs ")))
 
@@ -109,7 +114,6 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Apply filters
-			filtersObj := buildFilters(request)
 			if filtersObj != nil {
 				query["filters_obj"] = filtersObj
 			}

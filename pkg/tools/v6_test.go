@@ -331,6 +331,85 @@ func TestDeviceSelection(t *testing.T) {
 	}
 }
 
+// TestFilters checks that filters are applied, or else are an error.
+func TestFilters(t *testing.T) {
+	tools := map[string]map[string]any{
+		"kentik_query_data":       {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_compare":    {"dimension": "AS_dst"},
+		"kentik_query_url":        {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_toptalkers": {"rank_by": "dst_ip"},
+		"kentik_compare_sites":    {"sites": "AMS", "dimension": "AS_dst"},
+	}
+	tests := []struct {
+		name string
+		args map[string]any
+		want string // in the body of each query, or empty for an error
+	}{
+		{"string", map[string]any{"port": "443"}, `"filterField":"l4_dst_port","filterValue":"443"`},
+		{"number", map[string]any{"port": 443}, `"filterField":"l4_dst_port","filterValue":"443"`},
+		{"large number", map[string]any{"dst_as": 4200000000}, `"filterField":"dst_as","filterValue":"4200000000"`},
+		{"list", map[string]any{"port": "80, 443"}, `"connector":"Any","filters":[{"filterField":"l4_dst_port","filterValue":"80","operator":"="},{"filterField":"l4_dst_port","filterValue":"443"`},
+		{"JSON", map[string]any{"filters_json": `{"filterGroups":[{"x":1}]}`}, `"filterGroups":[{"x":1}]`},
+		{"null", map[string]any{"port": nil}, `"all_selected"`},
+
+		{"array", map[string]any{"port": []int{80, 443}}, ""},
+		{"boolean", map[string]any{"port": true}, ""},
+		{"no values", map[string]any{"port": ","}, ""},
+		{"invalid JSON", map[string]any{"filters_json": "{"}, ""},
+		{"JSON without groups", map[string]any{"filters_json": `{"filters":[]}`}, ""},
+		{"JSON object", map[string]any{"filters_json": map[string]any{}}, ""},
+	}
+	for tool, base := range tools {
+		for _, tt := range tests {
+			t.Run(tool+"/"+tt.name, func(t *testing.T) {
+				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{}`, queryURL: `{}`}}
+				args := maps.Clone(base)
+				maps.Copy(args, tt.args)
+				res := f.call(t, tool, args)
+				if res.IsError != (tt.want == "") {
+					t.Errorf("error: %t: %s", res.IsError, text(t, res))
+				}
+				queries := 0
+				for i, req := range f.requests {
+					if req != topXURL && req != queryURL {
+						continue
+					}
+					queries++
+					if !strings.Contains(f.bodies[i], tt.want) {
+						t.Errorf("missing %s in query: %s", tt.want, f.bodies[i])
+					}
+				}
+				if (queries == 0) != (tt.want == "") {
+					t.Errorf("ran %d queries", queries)
+				}
+			})
+		}
+	}
+}
+
+func TestNumericNameFilters(t *testing.T) {
+	f := &fakeKentik{responses: map[string]string{
+		devicesURL: devicesJSON,
+		topXURL:    `{"results":[{"data":[{"key":"pni 7","avg_bits_per_sec":1},{"key":"transit","avg_bits_per_sec":1}]}]}`,
+	}}
+	got := text(t, f.call(t, "kentik_search_devices", map[string]any{"name_filter": 1}))
+	if !strings.Contains(got, "Matched: 2 devices") {
+		t.Errorf("unexpected devices:\n%s", got)
+	}
+	if got := text(t, f.call(t, "kentik_search_devices", map[string]any{"name_filter": 7})); !strings.Contains(got, "Matched: 0 devices") {
+		t.Errorf("name filter ignored:\n%s", got)
+	}
+	for _, tool := range []string{"kentik_capacity_plan", "kentik_get_interface_counters"} {
+		got := text(t, f.call(t, tool, map[string]any{"interface_description_filter": 7}))
+		if !strings.Contains(got, "pni 7") || strings.Contains(got, "transit") {
+			t.Errorf("%s: description filter ignored:\n%s", tool, got)
+		}
+		if res := f.call(t, tool, map[string]any{"interface_description_filter": true}); !res.IsError {
+			t.Errorf("%s: no error for invalid filter", tool)
+		}
+	}
+}
+
 // TestInactiveDevices checks that the error names the status, as otherwise it
 // is not apparent why a site has no devices.
 func TestInactiveDevices(t *testing.T) {

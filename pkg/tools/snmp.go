@@ -56,7 +56,10 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 			direction = strings.ToLower(dir)
 		}
 
-		ifDescFilter, _ := request.RequireString("interface_description_filter")
+		ifDescFilter, err := optionalFilter(request, "interface_description_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Build queries for egress and/or ingress
 		type queryResult struct {

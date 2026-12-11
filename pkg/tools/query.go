@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -243,7 +244,10 @@ func buildQueryObject(request mcp.CallToolRequest) (map[string]interface{}, erro
 	}
 
 	// Build filters from both raw JSON and convenience params
-	filtersObj := buildFilters(request)
+	filtersObj, err := buildFilters(request)
+	if err != nil {
+		return nil, err
+	}
 	if filtersObj != nil {
 		query["filters_obj"] = filtersObj
 	}
@@ -251,22 +255,27 @@ func buildQueryObject(request mcp.CallToolRequest) (map[string]interface{}, erro
 	return query, nil
 }
 
-// buildFilters merges raw filters_json with convenience filter parameters.
-func buildFilters(request mcp.CallToolRequest) map[string]interface{} {
+// buildFilters merges raw filters_json with convenience filter parameters. It
+// fails if a filter cannot be applied, as results would then be unfiltered.
+func buildFilters(request mcp.CallToolRequest) (map[string]interface{}, error) {
 	var filterGroups []map[string]interface{}
 
 	// Parse raw filters_json first
-	if filtersJSON, err := request.RequireString("filters_json"); err == nil && filtersJSON != "" {
-		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(filtersJSON), &raw); err == nil {
-			if groups, ok := raw["filterGroups"].([]interface{}); ok {
-				for _, g := range groups {
-					if gm, ok := g.(map[string]interface{}); ok {
-						filterGroups = append(filterGroups, gm)
-					}
-				}
-			}
+	filtersJSON, err := optionalString(request, "filters_json")
+	if err != nil {
+		return nil, err
+	}
+	if filtersJSON != "" {
+		var raw struct {
+			FilterGroups []map[string]interface{} `json:"filterGroups"`
 		}
+		if err := json.Unmarshal([]byte(filtersJSON), &raw); err != nil {
+			return nil, fmt.Errorf("invalid filters_json: %w", err)
+		}
+		if raw.FilterGroups == nil {
+			return nil, errors.New("invalid filters_json: no filterGroups")
+		}
+		filterGroups = raw.FilterGroups
 	}
 
 	// Convenience filters: each becomes a filter group
@@ -285,8 +294,11 @@ func buildFilters(request mcp.CallToolRequest) map[string]interface{} {
 	}
 
 	for _, cf := range convenienceFilters {
-		val, err := request.RequireString(cf.param)
-		if err != nil || val == "" {
+		val, err := optionalFilter(request, cf.param)
+		if err != nil {
+			return nil, err
+		}
+		if val == "" {
 			continue
 		}
 
@@ -310,27 +322,28 @@ func buildFilters(request mcp.CallToolRequest) map[string]interface{} {
 			})
 		}
 
-		if len(filters) > 0 {
-			connector := "All"
-			if len(filters) > 1 {
-				connector = "Any"
-			}
-			filterGroups = append(filterGroups, map[string]interface{}{
-				"connector": connector,
-				"filters":   filters,
-				"not":       false,
-			})
+		if len(filters) == 0 {
+			return nil, fmt.Errorf("argument %q has no values", cf.param)
 		}
+		connector := "All"
+		if len(filters) > 1 {
+			connector = "Any"
+		}
+		filterGroups = append(filterGroups, map[string]interface{}{
+			"connector": connector,
+			"filters":   filters,
+			"not":       false,
+		})
 	}
 
 	if len(filterGroups) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	return map[string]interface{}{
 		"connector":    "All",
 		"filterGroups": filterGroups,
-	}
+	}, nil
 }
 
 func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
@@ -440,6 +453,18 @@ func optionalString(request mcp.CallToolRequest, key string) (string, error) {
 	}
 	s, err := request.RequireString(key)
 	return strings.TrimSpace(s), err
+}
+
+// optionalFilter is like optionalString, but also accepts numbers, e.g. for
+// ports and AS numbers.
+func optionalFilter(request mcp.CallToolRequest, key string) (string, error) {
+	switch v := request.GetArguments()[key].(type) {
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), nil
+	case int:
+		return strconv.Itoa(v), nil
+	}
+	return optionalString(request, key)
 }
 
 // resolveDevicesBySite returns the names of active devices matching the site.
@@ -676,7 +701,10 @@ func buildCompareQuery(request mcp.CallToolRequest, metric string) (map[string]i
 		"hostname_lookup":  true,
 	}
 
-	filtersObj := buildFilters(request)
+	filtersObj, err := buildFilters(request)
+	if err != nil {
+		return nil, err
+	}
 	if filtersObj != nil {
 		query["filters_obj"] = filtersObj
 	}

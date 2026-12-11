@@ -157,10 +157,22 @@ func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
 
-		nameFilter, _ := request.RequireString("name_filter")
-		siteFilter, _ := request.RequireString("site_filter")
-		typeFilter, _ := request.RequireString("type_filter")
-		labelFilter, _ := request.RequireString("label_filter")
+		nameFilter, err := optionalFilter(request, "name_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		siteFilter, err := optionalFilter(request, "site_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		typeFilter, err := optionalFilter(request, "type_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		labelFilter, err := optionalFilter(request, "label_filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		activeOnly := request.GetBool("active_only", true)
 
 		nameFilter = strings.ToLower(nameFilter)

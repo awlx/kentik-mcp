@@ -104,7 +104,10 @@ func makeTopTalkersHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 		selectDevices(query, devices)
 
-		filtersObj := buildFilters(request)
+		filtersObj, err := buildFilters(request)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if filtersObj != nil {
 			query["filters_obj"] = filtersObj
 		}
