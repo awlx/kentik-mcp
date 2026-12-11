@@ -310,7 +310,7 @@ func trafficChangePlan(args promptArgs, now time.Time) (*promptPlan, error) {
 			"prefix": prefix, "start_time": start.Format(time.RFC3339), "end_time": end.Format(time.RFC3339),
 		}),
 		callTool("kentik_get_bgp_routes", map[string]any{
-			"prefix": prefix, "time": "<30 minutes after the start, as YYYY-MM-DDTHH:mm:00Z>", "compare_time": "<30 minutes before the start, as YYYY-MM-DDTHH:mm:00Z>",
+			"prefix": prefix, "time": "<30 minutes after the start, but not in the future, as YYYY-MM-DDTHH:mm:00Z>", "compare_time": "<30 minutes before the start, as YYYY-MM-DDTHH:mm:00Z>",
 		}))
 
 	series := func(ago time.Duration) promptCall {
@@ -336,6 +336,7 @@ func trafficChangePlan(args promptArgs, now time.Time) (*promptPlan, error) {
 					"Look for a change that the week before does not have. The usual rise and fall over the day is not one.",
 					"Note when it started, when it ended or that it goes on, and the traffic before, during and after it.",
 					"If nothing stands out, report that, with the range of the traffic, and stop. If there are several changes, take the biggest.",
+					countedPerDevice + " So this shows when traffic changed, but not yet by how much.",
 					"A short gap in which all traffic is missing may be missing flow data rather than an outage.",
 				},
 			},
@@ -346,12 +347,13 @@ func trafficChangePlan(args promptArgs, now time.Time) (*promptPlan, error) {
 					"dimension":      "i_src_connect_type_name,i_dst_connect_type_name",
 					"window_seconds": 3600,
 					"offset_seconds": 604800,
-					"ending_time":    "<one hour after the start, but at most 5 minutes ago, as YYYY-MM-DD HH:mm:00>",
+					"ending_time":    "<one hour after the start, but no later than 5 minutes ago, as YYYY-MM-DD HH:mm:00>",
 				})},
 				after: []string{
+					externalTypes + " If only internal traffic changed, it was rerouted within the network: report that rather than a spike or drop.",
 					"If the change lasted less than an hour, set `window_seconds` to its length and `ending_time` to its end. If the week before was unusual too, use 86400 as `offset_seconds`.",
-					"Then repeat the call once or twice with the `dimension` that fits best. For traffic that enters the network: `AS_src` for the networks it comes from, `InterfaceID_src` for the ports. For traffic that leaves: `AS_dst` and `InterfaceID_dst`. For what may be an attack or a single application: `Port_dst` or `IP_dst`. Skip what the calls already filter by.",
-					"The keys that make up most of the total change explain it. If many keys changed by a similar percentage, the cause is more general.",
+					"Then repeat the call once or twice with the `dimension` that fits best. For traffic that enters the network: `AS_src` for the networks it comes from, `InterfaceID_src` for the ports, with the external types that changed as `src_connect_type`. For traffic that leaves: `AS_dst` and `InterfaceID_dst`, with `dst_connect_type`. For what may be an attack or a single application: `Port_dst` or `IP_dst`, with the types of the direction that changed. Skip what the calls already filter by.",
+					"The keys that make up most of the change explain it. If many keys changed by a similar percentage, the cause is more general.",
 					"If all ports of one device dropped, while others took over its traffic, the traffic was rerouted. If nothing took it over, the device may be down, or just not send flow data.",
 					"Changes marked with ? are upper bounds, as Kentik only returns the top keys.",
 				},
@@ -360,24 +362,31 @@ func trafficChangePlan(args promptArgs, now time.Time) (*promptPlan, error) {
 				title: "Were there alerts?",
 				text:  "List the alerts since then.",
 				calls: []promptCall{callTool("kentik_list_alerts", map[string]any{
-					"lookback_minutes": int(now.Sub(start).Minutes()), "limit": 200,
+					"lookback_minutes": int(now.Sub(start).Minutes()), "limit": maxAlerts,
 				})},
-				after: []string{"Only alerts that started near the change, and on the same devices, interfaces or networks, are related. If there are more alerts than shown, the oldest are missing."},
+				after: []string{"Only alerts that started near the change, and on the same devices, interfaces or networks, are related. The newest come first: if the result says that there are more alerts or that some are missing, and those shown do not reach back to the change, it is unknown whether there were alerts."},
 			},
 			{
 				title: "Did BGP change?",
 				text:  bgpText,
 				calls: bgpCalls,
-				after: []string{"A BGP change explains the traffic only if it happened just before. Lost routes or low reachability explain a drop; changed upstreams or paths explain traffic that moved to other ports."},
+				after: []string{"A BGP change explains the traffic only if it happened just before. Lost routes or low reachability explain a drop; changed upstreams or paths explain traffic that moved to other ports.", unannouncedPrefix},
 			},
 		},
 		report: []string{
-			"Start with one or two sentences: what happened, when, how big it was in bits/s and %, and the most likely cause.",
+			"Start with one or two sentences: what happened, when, how big it was in bits/s and % of the traffic over external links, and the most likely cause.",
 			"Then a short timeline, and a table of the keys that changed the most, with the traffic before and during the change.",
 			"Say how sure you are of the cause, what speaks against it, and what to check next.",
 		},
 	}, nil
 }
+
+// What to keep in mind about results, in several prompts.
+const (
+	countedPerDevice  = "Traffic is counted on each device it passes, so totals and traffic on internal links rise and fall if it just takes another way through the network."
+	externalTypes     = "Judge the size of a change by the rows with an external connectivity type, e.g. transit, ix or free_pni, and not by the total. The first type of a row is where the traffic enters the device, the second is where it leaves. Do not add up both directions, as traffic that crosses the network is in both."
+	unannouncedPrefix = "If a prefix has no routes both before and after, or no vantage point ever saw it, that is no outage: it is not announced by itself, like most single addresses. Check the prefix that covers it instead, e.g. its /24 for IPv4 or /48 for IPv6. If you cannot find that, its state in BGP is unknown."
+)
 
 // wholeWeeks returns how many seconds earlier to compare days with, so that
 // the days of the week are the same.
@@ -439,7 +448,8 @@ func capacityReviewPlan(args promptArgs, _ time.Time) (*promptPlan, error) {
 				text:  "For the two busiest links at most, get the traffic of the ports of their device over time. The name of the device is part of that of the interface.",
 				calls: []promptCall{callTool("kentik_query_timeseries", map[string]any{
 					"device_name": "<device of the link>", "dimension": "<InterfaceID_src if In is busier, InterfaceID_dst if Out is>",
-					"lookback_seconds": days * 86400, "max_points": 84, "topx": 10,
+					"lookback_seconds": days * 86400, "max_points": days * 12, // 2 hours each
+					"topx": 10,
 				})},
 				after: []string{"See if the link is busy every day, or if it was a single spike. It may be missing, as only the ten ports with the most traffic are shown."},
 			},
@@ -475,7 +485,7 @@ func bgpPrefixPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 	prefix := map[string]any{"prefix": target.Prefix}
 	return &promptPlan{
 		goal:  fmt.Sprintf("Check how the prefix %s looks in BGP on the internet, and what changed since %s UTC.", target.Prefix, since.Format("2006-01-02 15:04")),
-		limit: "Make at most six calls in total.",
+		limit: "Make at most eight calls in total.",
 		steps: []promptStep{
 			{
 				title: "Is it reachable?",
@@ -485,6 +495,7 @@ func bgpPrefixPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 					"Near 100% is normal. A few vantage points that never see the prefix are no outage; a sudden dip is.",
 					"Some path changes are normal. Many at one time point to an outage, maintenance or flapping.",
 					"No metrics mean that reachability is unknown, not that it is 0%.",
+					unannouncedPrefix,
 				},
 			},
 			{
@@ -517,7 +528,7 @@ func bgpPrefixPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 				title: "What happened at that time?",
 				text:  "Only if reachability dipped, or many paths changed at one time: compare the routes just after with those before. Skip this otherwise.",
 				calls: []promptCall{callTool("kentik_get_bgp_routes", prefix, map[string]any{
-					"time": "<just after the change, as YYYY-MM-DDTHH:mm:00Z>", "compare_time": "<15 minutes before the change, as YYYY-MM-DDTHH:mm:00Z>",
+					"time": "<just after the change, but not in the future, as YYYY-MM-DDTHH:mm:00Z>", "compare_time": "<15 minutes before the change, as YYYY-MM-DDTHH:mm:00Z>",
 				})},
 			},
 		},
@@ -525,7 +536,7 @@ func bgpPrefixPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 			"Start with the verdict: healthy, needs attention, or possible hijack, leak or outage, and the main reason.",
 			"Then list reachability, origin, RPKI status, upstreams and path changes, each with the value now and before.",
 			"Call a hijack or leak possible rather than certain, and say what would confirm it. Recommend what to do.",
-			"If no vantage point has a route, say that others may still reach the addresses by a shorter prefix, which this did not check.",
+			"If no vantage point has a route, and you did not check the covering prefix, say that the addresses may still be reachable by it.",
 		},
 	}, nil
 }
@@ -632,7 +643,9 @@ func dailyHealthPlan(args promptArgs, now time.Time) (*promptPlan, error) {
 					"dimension": "i_src_connect_type_name,i_dst_connect_type_name", "window_seconds": 86400, "offset_seconds": 604800,
 				})},
 				after: []string{
-					"Changes of less than 20% are usually normal. If the total or a big row changed more, repeat the call once, with the `dimension` `AS_src` if the traffic enters the network, or `AS_dst` if it leaves, to explain it.",
+					countedPerDevice,
+					externalTypes,
+					"Changes of less than 20% are usually normal. If a big row changed more, repeat the call once to explain it: with `AS_src` as `dimension` and the type of the row as `src_connect_type` if the traffic enters the network, or `AS_dst` and `dst_connect_type` if it leaves.",
 					"Last week may have been unusual as well, e.g. because of a holiday.",
 				},
 			},

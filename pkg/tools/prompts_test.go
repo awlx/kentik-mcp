@@ -232,11 +232,11 @@ func TestPromptsMatchTools(t *testing.T) {
 func TestPromptCalls(t *testing.T) {
 	placeholders := map[string]string{
 		"<prefix>": "192.0.2.0/24",
-		"<30 minutes after the start, as YYYY-MM-DDTHH:mm:00Z>":                         "2025-03-08T12:30:00Z",
-		"<30 minutes before the start, as YYYY-MM-DDTHH:mm:00Z>":                        "2025-03-08T11:30:00Z",
-		"<one hour after the start, but at most 5 minutes ago, as YYYY-MM-DD HH:mm:00>": "2025-03-08 13:00:00",
-		"<just after the change, as YYYY-MM-DDTHH:mm:00Z>":                              "2025-03-08T12:00:00Z",
-		"<15 minutes before the change, as YYYY-MM-DDTHH:mm:00Z>":                       "2025-03-08T11:45:00Z",
+		"<30 minutes after the start, but not in the future, as YYYY-MM-DDTHH:mm:00Z>":        "2025-03-08T12:30:00Z",
+		"<30 minutes before the start, as YYYY-MM-DDTHH:mm:00Z>":                              "2025-03-08T11:30:00Z",
+		"<one hour after the start, but no later than 5 minutes ago, as YYYY-MM-DD HH:mm:00>": "2025-03-08 13:00:00",
+		"<just after the change, but not in the future, as YYYY-MM-DDTHH:mm:00Z>":             "2025-03-08T12:00:00Z",
+		"<15 minutes before the change, as YYYY-MM-DDTHH:mm:00Z>":                             "2025-03-08T11:45:00Z",
 		"<ID of the plan>":     "7",
 		"<device of the link>": "edge1",
 		"<InterfaceID_src if In is busier, InterfaceID_dst if Out is>": "InterfaceID_src",
@@ -432,6 +432,44 @@ func TestPromptInjection(t *testing.T) {
 			if !found {
 				t.Errorf("%s: %q is missing", name, value)
 			}
+		}
+	}
+}
+
+// TestPromptCaveats checks that prompts warn of results that are easy to
+// misread, and ask for enough data.
+func TestPromptCaveats(t *testing.T) {
+	c := connect(t)
+	const (
+		perDevice   = "Traffic is counted on each device it passes"
+		external    = "Judge the size of a change by the rows with an external connectivity type"
+		unannounced = "no routes both before and after"
+	)
+
+	for _, args := range promptVariants["investigate_traffic_change"] {
+		text := mustGetPrompt(t, c, "investigate_traffic_change", args)
+		checkContains(t, text, perDevice, external, unannounced,
+			"no later than 5 minutes ago", "after the start, but not in the future",
+			"it is unknown whether there were alerts")
+		checkAbsent(t, text, "at most 5 minutes ago")
+		// Alerts come newest first, so a low limit hides old ones.
+		if limit := find(t, text, "kentik_list_alerts")["limit"]; limit != 1000.0 {
+			t.Errorf("limit of alerts is %v", limit)
+		}
+	}
+	// A host is valid to filter traffic by, but rarely has routes.
+	text := mustGetPrompt(t, c, "investigate_traffic_change", map[string]string{"prefix": "192.0.2.9/32"})
+	checkContains(t, text, `"dst_ip":"192.0.2.9/32"`, unannounced)
+
+	checkContains(t, mustGetPrompt(t, c, "check_bgp_prefix", map[string]string{"prefix": "192.0.2.9/32"}),
+		unannounced, "after the change, but not in the future")
+	checkContains(t, mustGetPrompt(t, c, "daily_health_report", nil), perDevice, external)
+
+	// Values that cover more than 2 hours hide daily peaks.
+	for days, want := range map[string]float64{"1": 12, "7": 84, "30": 360} {
+		text := mustGetPrompt(t, c, "capacity_review", map[string]string{"days": days})
+		if got := find(t, text, "kentik_query_timeseries")["max_points"]; got != want {
+			t.Errorf("%s days: max_points is %v, want %v", days, got, want)
 		}
 	}
 }
