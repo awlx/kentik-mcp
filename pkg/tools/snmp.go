@@ -41,7 +41,7 @@ func registerSNMPTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
 			lookback = lb
@@ -87,15 +87,8 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 				"lookback_seconds": int(lookback),
 				"time_format":      "UTC",
 				"hostname_lookup":  true,
-				"all_selected":     true,
 			}
-			if resolvedDevices != "" {
-				q["device_name"] = resolvedDevices
-				q["all_selected"] = false
-			} else if dn, err := request.RequireString("device_name"); err == nil && dn != "" {
-				q["device_name"] = dn
-				q["all_selected"] = false
-			}
+			selectDevices(q, devices)
 			return q
 		}
 

@@ -53,7 +53,8 @@ func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list interfaces: %v", err)), nil
 		}
 		var resp struct {
-			Interfaces []json.RawMessage `json:"interfaces"`
+			Interfaces   []json.RawMessage `json:"interfaces"`
+			InvalidCount int               `json:"invalidCount"`
 		}
 		if err := json.Unmarshal(data, &resp); err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse interfaces: %v", err)), nil
@@ -64,7 +65,7 @@ func makeListInterfacesHandler(client *kentik.Client) server.ToolHandlerFunc {
 				return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
 			}
 		}
-		return mcp.NewToolResultText(formatJSON(data)), nil
+		return addWarning(mcp.NewToolResultText(formatJSON(data)), incompleteWarning(resp.InvalidCount, "interfaces")), nil
 	}
 }
 

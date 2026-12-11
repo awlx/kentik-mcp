@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -41,10 +43,10 @@ func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 			mcp.Description("Fixed end time in 'YYYY-MM-DD HH:mm:00' format. Only used when lookback_seconds is 0."),
 		),
 		mcp.WithString("device_name",
-			mcp.Description("Comma-delimited list of device names to query. Ignored if all_selected is true. Use kentik_search_devices to find device names."),
+			mcp.Description("Comma-delimited list of device names to query. Use kentik_search_devices to find device names."),
 		),
 		mcp.WithBoolean("all_selected",
-			mcp.Description("Query against all devices. Default: true"),
+			mcp.Description("Query all devices, unless devices are given. Default: true. If false, devices must be given."),
 		),
 		mcp.WithNumber("topx",
 			mcp.Description("Number of top results to return (1-40). Default: 8"),
@@ -138,7 +140,7 @@ func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 			mcp.Description("Optional raw JSON for complex filters."),
 		),
 		mcp.WithBoolean("all_selected",
-			mcp.Description("Query all devices. Default: true"),
+			mcp.Description("Query all devices, unless devices are given. Default: true. If false, devices must be given."),
 		),
 	)
 	s.AddTool(queryCompare, makeQueryCompareHandler(client))
@@ -160,7 +162,7 @@ func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 			mcp.Description("Comma-delimited list of device names to query"),
 		),
 		mcp.WithBoolean("all_selected",
-			mcp.Description("Query against all devices. Default: true"),
+			mcp.Description("Query all devices, unless devices are given. Default: true. If false, devices must be given."),
 		),
 	)
 	s.AddTool(queryURL, makeQueryURLHandler(client))
@@ -196,10 +198,6 @@ func buildQueryObject(request mcp.CallToolRequest) (map[string]interface{}, erro
 	if dp, err := request.RequireFloat("depth"); err == nil {
 		depth = dp
 	}
-	allSelected := true
-	if val, err := request.RequireString("all_selected"); err == nil && val == "false" {
-		allSelected = false
-	}
 	fastData := "Auto"
 	if fd, err := request.RequireString("fast_data"); err == nil && fd != "" {
 		fastData = fd
@@ -234,12 +232,6 @@ func buildQueryObject(request mcp.CallToolRequest) (map[string]interface{}, erro
 		"lookback_seconds": int(lookback),
 		"time_format":      "UTC",
 		"hostname_lookup":  true,
-		"all_selected":     allSelected,
-	}
-
-	if deviceName, err := request.RequireString("device_name"); err == nil && deviceName != "" {
-		query["device_name"] = deviceName
-		query["all_selected"] = false
 	}
 
 	if startTime, err := request.RequireString("starting_time"); err == nil && startTime != "" {
@@ -342,16 +334,13 @@ func buildFilters(request mcp.CallToolRequest) map[string]interface{} {
 }
 
 func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		query, err := buildQueryObject(request)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
-		if resolvedDevices != "" {
-			query["device_name"] = resolvedDevices
-			query["all_selected"] = false
-		}
+		selectDevices(query, devices)
 
 		body := map[string]interface{}{
 			"queries": []map[string]interface{}{
@@ -374,34 +363,83 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 	})
 }
 
-// withDeviceShortcuts resolves the site_name or device_label argument, if any,
-// to comma-separated device names for h. It fails if no devices match, as h
-// would otherwise query all devices.
-func withDeviceShortcuts(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
+// withDevices determines the devices to query from the request, and passes
+// them to h as comma-separated names. They are empty to query all devices,
+// which must not happen if the request asked for fewer.
+func withDevices(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		key, resolve := "site_name", resolveDevicesBySite
-		value, _ := request.RequireString(key)
-		if value == "" {
-			key, resolve = "device_label", resolveDevicesByLabel
-			value, _ = request.RequireString(key)
-		}
-		if value == "" {
-			return h(ctx, request, "")
-		}
-
-		names, warning, err := resolve(client, value)
+		devices, warning, err := requestedDevices(client, request)
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("Failed to resolve %s: %v", key, err)), nil
+			return addWarning(mcp.NewToolResultError(err.Error()), warning), nil
 		}
-		if len(names) == 0 {
-			return addWarning(mcp.NewToolResultError(fmt.Sprintf("No active devices match %s '%s'", key, value)), warning), nil
-		}
-		res, err := h(ctx, request, strings.Join(names, ","))
+		res, err := h(ctx, request, devices)
 		if err != nil {
 			return nil, err
 		}
 		return addWarning(res, warning), nil
 	}
+}
+
+// selectDevices limits query to devices, as passed by withDevices.
+func selectDevices(query map[string]interface{}, devices string) {
+	query["all_selected"] = devices == ""
+	if devices != "" {
+		query["device_name"] = devices
+	}
+}
+
+func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
+	values := make(map[string]string)
+	for _, key := range []string{"site_name", "device_label", "device_name"} {
+		if values[key], err = optionalString(request, key); err != nil {
+			return "", "", err
+		}
+	}
+
+	for _, r := range []struct {
+		key     string
+		resolve func(*kentik.Client, string) ([]string, string, error)
+	}{
+		{"site_name", resolveDevicesBySite},
+		{"device_label", resolveDevicesByLabel},
+	} {
+		value := values[r.key]
+		if value == "" {
+			continue
+		}
+		names, warning, err := r.resolve(client, value)
+		if err != nil {
+			return "", warning, fmt.Errorf("failed to resolve %s '%s': %w", r.key, value, err)
+		}
+		if len(names) == 0 {
+			return "", warning, fmt.Errorf("no devices match %s '%s'", r.key, value)
+		}
+		return strings.Join(names, ","), warning, nil
+	}
+
+	if devices := values["device_name"]; devices != "" {
+		return devices, "", nil
+	}
+	if request.GetArguments()["all_selected"] != nil {
+		all, err := request.RequireBool("all_selected")
+		if err != nil {
+			return "", "", err
+		}
+		if !all {
+			return "", "", errors.New("all_selected is false, but no devices were given")
+		}
+	}
+	return "", "", nil
+}
+
+// optionalString gets an argument that is empty if absent. Unlike when
+// ignoring errors of RequireString, a value of the wrong type is an error.
+func optionalString(request mcp.CallToolRequest, key string) (string, error) {
+	if request.GetArguments()[key] == nil {
+		return "", nil
+	}
+	s, err := request.RequireString(key)
+	return strings.TrimSpace(s), err
 }
 
 // resolveDevicesBySite returns the names of active devices matching the site.
@@ -430,17 +468,26 @@ func resolveDevices(client *kentik.Client, match func(device) bool) (names []str
 	if err != nil {
 		return nil, "", err
 	}
+	var inactive []string // statuses of devices that only match otherwise
 	for _, d := range devices {
-		if d.active() && match(d) {
-			names = append(names, d.Name)
+		if !match(d) {
+			continue
 		}
+		if d.active() {
+			names = append(names, d.Name)
+		} else if !slices.Contains(inactive, d.Status) {
+			inactive = append(inactive, d.Status)
+		}
+	}
+	if len(names) == 0 && len(inactive) > 0 {
+		return nil, warning, fmt.Errorf("matching devices are inactive (status %q)", inactive)
 	}
 	return names, warning, nil
 }
 
 // makeQueryCompareHandler runs bytes + fps queries and produces a skew table.
 func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		// Build base query for bytes
 		bytesQuery, err := buildCompareQuery(request, "bytes")
 		if err != nil {
@@ -451,12 +498,8 @@ func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
-		if resolvedDevices != "" {
-			bytesQuery["device_name"] = resolvedDevices
-			bytesQuery["all_selected"] = false
-			fpsQuery["device_name"] = resolvedDevices
-			fpsQuery["all_selected"] = false
-		}
+		selectDevices(bytesQuery, devices)
+		selectDevices(fpsQuery, devices)
 
 		mkBody := func(q map[string]interface{}) map[string]interface{} {
 			return map[string]interface{}{
@@ -615,10 +658,6 @@ func buildCompareQuery(request mcp.CallToolRequest, metric string) (map[string]i
 	if dp, err := request.RequireFloat("depth"); err == nil {
 		depth = dp
 	}
-	allSelected := true
-	if val, err := request.RequireString("all_selected"); err == nil && val == "false" {
-		allSelected = false
-	}
 
 	outsort := "avg_bits_per_sec"
 	if metric == "fps" {
@@ -635,12 +674,6 @@ func buildCompareQuery(request mcp.CallToolRequest, metric string) (map[string]i
 		"lookback_seconds": int(lookback),
 		"time_format":      "UTC",
 		"hostname_lookup":  true,
-		"all_selected":     allSelected,
-	}
-
-	if deviceName, err := request.RequireString("device_name"); err == nil && deviceName != "" {
-		query["device_name"] = deviceName
-		query["all_selected"] = false
 	}
 
 	filtersObj := buildFilters(request)
@@ -826,12 +859,13 @@ func formatBitsPerSec(bps float64) string {
 }
 
 func makeQueryURLHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		query, err := buildQueryObject(request)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
+		selectDevices(query, devices)
 		query["viz_type"] = "stackedArea"
 
 		body := map[string]interface{}{
@@ -850,5 +884,5 @@ func makeQueryURLHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get query URL: %v", err)), nil
 		}
 		return mcp.NewToolResultText(string(data)), nil
-	}
+	})
 }

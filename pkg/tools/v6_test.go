@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -269,6 +270,77 @@ func TestUnresolvedDevices(t *testing.T) {
 	}
 }
 
+// TestDeviceSelection checks which devices each flow query tool queries.
+func TestDeviceSelection(t *testing.T) {
+	tools := map[string]map[string]any{
+		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_compare":          {"dimension": "AS_dst"},
+		"kentik_query_url":              {"metric": "bytes", "dimension": "AS_dst"},
+		"kentik_query_toptalkers":       {"rank_by": "dst_ip"},
+		"kentik_capacity_plan":          {},
+		"kentik_get_interface_counters": {},
+	}
+	const all, edge1 = `"all_selected":true`, `"all_selected":false,`
+	tests := []struct {
+		name string
+		args map[string]any
+		want string // in the body of each query, or empty for an error
+	}{
+		{"default", nil, all},
+		{"null arguments", map[string]any{"all_selected": nil, "site_name": nil}, all},
+		{"all", map[string]any{"all_selected": true}, all},
+		{"all, as string", map[string]any{"all_selected": "true"}, all},
+		{"device", map[string]any{"device_name": "edge1"}, edge1},
+		{"device, not all", map[string]any{"device_name": "edge1", "all_selected": false}, edge1},
+		{"device, all", map[string]any{"device_name": "edge1", "all_selected": true}, edge1},
+		{"site, not all", map[string]any{"site_name": "ams", "all_selected": false}, edge1},
+
+		{"not all", map[string]any{"all_selected": false}, ""},
+		{"not all, as string", map[string]any{"all_selected": "false"}, ""},
+		{"invalid all", map[string]any{"all_selected": "nope"}, ""},
+		{"numeric site", map[string]any{"site_name": 7}, ""},
+		{"numeric label", map[string]any{"device_label": 7}, ""},
+		{"numeric device", map[string]any{"device_name": 7}, ""},
+	}
+	for tool, base := range tools {
+		for _, tt := range tests {
+			t.Run(tool+"/"+tt.name, func(t *testing.T) {
+				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{}`, queryURL: `{}`}}
+				args := maps.Clone(base)
+				maps.Copy(args, tt.args)
+				res := f.call(t, tool, args)
+				if res.IsError != (tt.want == "") {
+					t.Errorf("error: %t: %s", res.IsError, text(t, res))
+				}
+				queries := 0
+				for i, req := range f.requests {
+					if req != topXURL && req != queryURL {
+						continue
+					}
+					queries++
+					body := f.bodies[i]
+					if !strings.Contains(body, tt.want) || (tt.want == edge1) != strings.Contains(body, `"device_name":"edge1"`) {
+						t.Errorf("wrong devices: %s", body)
+					}
+				}
+				if (queries == 0) != (tt.want == "") {
+					t.Errorf("ran %d queries", queries)
+				}
+			})
+		}
+	}
+}
+
+// TestInactiveDevices checks that the error names the status, as otherwise it
+// is not apparent why a site has no devices.
+func TestInactiveDevices(t *testing.T) {
+	f := &fakeKentik{responses: map[string]string{devicesURL: strings.ReplaceAll(devicesJSON, `"V"`, `"OTHER"`)}}
+	res := f.call(t, "kentik_query_toptalkers", map[string]any{"rank_by": "dst_ip", "site_name": "fra"})
+	if got := text(t, res); !res.IsError || !strings.Contains(got, "OTHER") {
+		t.Errorf("unexpected result: %s", got)
+	}
+}
+
 func TestIncompleteWarnings(t *testing.T) {
 	devices := strings.TrimSuffix(devicesJSON, "}") + `,"invalidCount":2}`
 	f := &fakeKentik{responses: map[string]string{
@@ -286,6 +358,75 @@ func TestIncompleteWarnings(t *testing.T) {
 	}
 	if got := text(t, f.call(t, "kentik_list_all_interfaces", nil)); !strings.Contains(got, "could not return 3 interfaces") {
 		t.Errorf("no warning about interfaces:\n%s", got)
+	}
+
+	f.responses[interfacesURL+"?filters.deviceIds=1"] = `{"interfaces":[{"id":"9"}],"invalidCount":3}`
+	if got := text(t, f.call(t, "kentik_list_interfaces", map[string]any{"device_id": "1"})); !strings.Contains(got, "could not return 3 interfaces") {
+		t.Errorf("no warning about a device's interfaces:\n%s", got)
+	}
+	f.responses[labelsURL] = `{"labels":[],"invalidCount":4}`
+	if got := text(t, f.call(t, "kentik_get_label", map[string]any{"label_id": "1"})); !strings.Contains(got, "could not return 4 labels") {
+		t.Errorf("no warning about labels:\n%s", got)
+	}
+}
+
+func TestListAlertsRequest(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     map[string]any
+		lookback time.Duration
+		filters  map[string]string // besides activeAt
+	}{
+		{"default", nil, time.Hour, nil},
+		{"lookback", map[string]any{"lookback_minutes": 1.5}, 90 * time.Second, nil},
+		{"active", map[string]any{"status": "alarm"}, time.Hour, map[string]string{"states": `["ALERT_STATE_ACTIVE"]`}},
+		{"needs ack", map[string]any{"status": "ACKREQ"}, time.Hour, map[string]string{"ackStates": `["ALERT_ACKNOWLEDGEMENT_REQUIRED"]`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeKentik{responses: map[string]string{alertsURL: `{}`}}
+			before := time.Now().Truncate(time.Second)
+			f.call(t, "kentik_list_alerts", tt.args)
+			after := time.Now()
+			if len(f.bodies) != 1 {
+				t.Fatalf("got %d requests, want 1", len(f.bodies))
+			}
+
+			var body struct {
+				Pagination, Sorting json.RawMessage
+				Filters             map[string]json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(f.bodies[0]), &body); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := string(body.Pagination), `{"limit":100,"offset":0}`; got != want {
+				t.Errorf("pagination %s, want %s", got, want)
+			}
+			if got, want := string(body.Sorting), `{"fields":[{"by":"BY_START_TIME","order":"ORDER_DESCENDING"}]}`; got != want {
+				t.Errorf("sorting %s, want %s", got, want)
+			}
+
+			var active struct{ Start, End time.Time }
+			if err := json.Unmarshal(body.Filters["activeAt"], &active); err != nil {
+				t.Fatal(err)
+			}
+			if active.End.Before(before) || active.End.After(after) {
+				t.Errorf("window ends at %v, want now", active.End)
+			}
+			// The times are truncated to seconds.
+			if d := active.End.Sub(active.Start) - tt.lookback; d.Abs() > time.Second {
+				t.Errorf("window is %v, want %v", active.End.Sub(active.Start), tt.lookback)
+			}
+
+			delete(body.Filters, "activeAt")
+			got := make(map[string]string)
+			for k, v := range body.Filters {
+				got[k] = string(v)
+			}
+			if !maps.Equal(got, tt.filters) {
+				t.Errorf("filters %v, want %v", got, tt.filters)
+			}
+		})
 	}
 }
 
@@ -397,6 +538,7 @@ func TestListAlertsPaging(t *testing.T) {
 		{name: "short pages", alerts: 120, pageSize: 50, limit: 1000, pagination: hasMore, want: 120},
 		{name: "exactly the limit", alerts: 100, pageSize: 100, limit: 100, pagination: hasMore, want: 100},
 		{name: "over the limit", alerts: 101, pageSize: 100, limit: 100, pagination: hasMore, want: 100, wantMore: true},
+		{name: "default limit", alerts: 150, pageSize: 100, pagination: hasMore, want: 100, wantMore: true},
 		{name: "small limit", alerts: 50, pageSize: 100, limit: 5, pagination: hasMore, want: 5, wantMore: true},
 		{name: "maximum", alerts: 1000, pageSize: 100, limit: 1000, pagination: hasMore, want: 1000},
 		{name: "too many short pages", alerts: 1000, pageSize: 20, limit: 1000, pagination: hasMore, want: 130, wantMore: true},
@@ -419,7 +561,9 @@ func TestListAlertsPaging(t *testing.T) {
 			c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}})
 			var req mcp.CallToolRequest
 			req.Params.Name = "kentik_list_alerts"
-			req.Params.Arguments = map[string]any{"limit": tt.limit}
+			if tt.limit != 0 {
+				req.Params.Arguments = map[string]any{"limit": tt.limit}
+			}
 			res, err := c.CallTool(t.Context(), req)
 			if err != nil {
 				t.Fatal(err)

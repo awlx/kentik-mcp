@@ -50,7 +50,8 @@ func makeGetLabelHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get label: %v", err)), nil
 		}
 		var resp struct {
-			Labels []json.RawMessage `json:"labels"`
+			Labels       []json.RawMessage `json:"labels"`
+			InvalidCount int               `json:"invalidCount"`
 		}
 		if err := json.Unmarshal(data, &resp); err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse labels: %v", err)), nil
@@ -66,6 +67,7 @@ func makeGetLabelHandler(client *kentik.Client) server.ToolHandlerFunc {
 				return mcp.NewToolResultText(formatJSON(raw)), nil
 			}
 		}
-		return mcp.NewToolResultError(fmt.Sprintf("Label %s not found", labelID)), nil
+		return addWarning(mcp.NewToolResultError(fmt.Sprintf("Label %s not found", labelID)),
+			incompleteWarning(resp.InvalidCount, "labels")), nil
 	}
 }

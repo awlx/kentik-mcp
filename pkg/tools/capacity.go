@@ -37,7 +37,7 @@ func registerCapacityPlanTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDeviceShortcuts(client, func(ctx context.Context, request mcp.CallToolRequest, resolvedDevices string) (*mcp.CallToolResult, error) {
+	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
 			lookback = lb
@@ -64,16 +64,9 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 			"lookback_seconds": int(lookback),
 			"time_format":      "UTC",
 			"hostname_lookup":  true,
-			"all_selected":     true,
 		}
 
-		if resolvedDevices != "" {
-			query["device_name"] = resolvedDevices
-			query["all_selected"] = false
-		} else if dn, err := request.RequireString("device_name"); err == nil && dn != "" {
-			query["device_name"] = dn
-			query["all_selected"] = false
-		}
+		selectDevices(query, devices)
 
 		body := map[string]interface{}{
 			"queries": []map[string]interface{}{
