@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -44,8 +45,9 @@ func makeListCloudExportsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	}
 }
 
-// cloudExport has only what may be shown: exports also hold role ARNs, user
-// IDs and the names of buckets and storage accounts.
+// cloudExport leaves out what is not needed, such as user IDs and the names of
+// buckets. Error messages can contain such names, where they help to find the
+// cause, but see redactSecrets.
 type cloudExport struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -146,6 +148,7 @@ type cloudHealth int
 
 const (
 	cloudFailing cloudHealth = iota
+	cloudNeedsCheck
 	cloudUnknown
 	cloudOK
 	cloudDisabled
@@ -159,6 +162,9 @@ func (e cloudExport) health() cloudHealth {
 		return cloudUnknown
 	case e.Status.Error != "" || !strings.EqualFold(e.Status.Status, "OK"):
 		return cloudFailing
+	case isFalse(e.Status.APIAccess),
+		!e.metadataOnly() && (isFalse(e.Status.FlowFound) || isFalse(e.Status.StorageAccess)):
+		return cloudNeedsCheck
 	}
 	return cloudOK
 }
@@ -195,8 +201,8 @@ func formatCloudExports(all []cloudExport, provider string, invalidCount int) st
 		for _, e := range exports {
 			counts[e.health()]++
 		}
-		fmt.Fprintf(&sb, "%d exports: %d with status OK, %d with another status or an error, %d with unknown status, %d disabled\n\n",
-			len(exports), counts[cloudOK], counts[cloudFailing], counts[cloudUnknown], counts[cloudDisabled])
+		fmt.Fprintf(&sb, "%d exports: %d with status OK, %d with another status or an error, %d that need checking, %d with unknown status, %d disabled\n\n",
+			len(exports), counts[cloudOK], counts[cloudFailing], counts[cloudNeedsCheck], counts[cloudUnknown], counts[cloudDisabled])
 		sb.WriteString("| Name | ID | Provider | Account | Region | Status | Flows found | API access | Storage access | Last error |\n|---|---|---|---|---|---|---|---|---|---|\n")
 		for _, e := range exports {
 			status, flows, api, storage, lastError := "unknown", "?", "?", "?", "-"
@@ -210,12 +216,18 @@ func formatCloudExports(all []cloudExport, provider string, invalidCount int) st
 			if e.metadataOnly() {
 				flows = "metadata only"
 			}
-			if e.health() == cloudDisabled {
+			switch e.health() {
+			case cloudDisabled:
 				status = "disabled, " + status
+			case cloudNeedsCheck:
+				status += ", needs checking"
 			}
 			cell := func(s string) string { return tableCell(cmp.Or(s, "?")) }
 			fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 				cell(e.Name), cell(e.ID), cell(e.provider()), cell(e.account()), cell(e.regions()), tableCell(status), flows, api, storage, lastError)
+		}
+		if counts[cloudNeedsCheck] > 0 {
+			sb.WriteString("\nThe exports that need checking have status OK, but no flows or no access. They may collect nothing, or Kentik may not know.\n")
 		}
 	}
 	if unknown > 0 {
@@ -223,6 +235,8 @@ func formatCloudExports(all []cloudExport, provider string, invalidCount int) st
 	}
 	return sb.String()
 }
+
+func isFalse(b *bool) bool { return b != nil && !*b }
 
 func yesNo(b *bool) string {
 	switch {
@@ -239,20 +253,86 @@ var secretPatterns = []struct {
 	repl string
 }{
 	{regexp.MustCompile(`(?s)-----BEGIN .*?(-----END [^-]*-----|$)`), "[removed]"},
+	{regexp.MustCompile(`(https?://)[^\s/"]+@`), "$1[removed]@"},
 	// Signed URLs have credentials in the query.
 	{regexp.MustCompile(`(https?://[^\s?"]+)\?[^\s"]+`), "$1?[removed]"},
-	{regexp.MustCompile(`(https?://)[^\s/@"]+@`), "$1[removed]@"},
-	{regexp.MustCompile(`(?i)\b(bearer|basic) [\w.~+/=-]{8,}`), "$1 [removed]"},
-	{regexp.MustCompile(`\beyJ[\w.-]+`), "[removed]"},
-	{regexp.MustCompile(`\b(AKIA|ASIA)[A-Z0-9]{12,}`), "[removed]"},
-	{regexp.MustCompile(`(?i)((?:password|passwd|secret|token|key|signature|sig|credentials?)\\?["']?\s*[:=]\s*\\?)("[^"]*"?|'[^']*'?|[^\s"',;&]+)`), "$1[removed]"},
+	{regexp.MustCompile(`(?i)(authorization\\*["']?\s*[:=]\s*\\*["']?(?:bearer|basic|digest|negotiate|token|sharedkey(?:lite)?) +)[^\s"'\\]+`), "$1[removed]"},
+	{regexp.MustCompile(`(?i)\b(sharedkey(?:lite)? +)[^\s:]+:\S+`), "$1[removed]"},
+	{regexp.MustCompile(`(?i)(<[^<>/]*(?:password|secret|token|signature|accesskey|accountkey|privatekey)[^<>]*>)[^<]+`), "$1[removed]"},
+	// Well-known kinds of tokens and keys: JWT, Google, AWS.
+	{regexp.MustCompile(`\b(eyJ[\w.-]+|ya29\.[\w.-]+|GOCSPX-[\w-]+|AIza[\w-]{20,}|(AKIA|ASIA)[A-Z0-9]{12,})`), "[removed]"},
 }
 
+var (
+	bearerPattern = regexp.MustCompile(`(?i)\b(?:bearer|basic) +[\w.~+/=-]{8,}`)
+	plainWord     = regexp.MustCompile(`^[A-Z]?[a-z]+\.?$`)
+
+	// secretLabel matches what may come before a secret. Its groups are the
+	// separator and the space after it.
+	secretLabel = regexp.MustCompile(`(?i)(?:password|passwd|passphrase|pwd|secret|token|key|signature|sig|credentials?|authorization)\\*["']?\s*([:=])(\s*)`)
+	// secretValue matches what comes after it: JSON inside of a JSON string,
+	// a quoted string, or anything up to a space or the end of a JSON string.
+	// The secret is in the group that matches.
+	secretValue = regexp.MustCompile(`(?s)^(?:(\\+".*?)(?:\\+"\s*[,}\]]|$)|("(?:\\.|[^"\\])*"?)|('(?:\\.|[^'\\])*'?)|(\S+?)(?:\\*"[,}\]]|\s|$))`)
+)
+
 // redactSecrets removes what may be credentials from an error message of a
-// cloud provider.
+// cloud provider. When in doubt, it removes too much.
 func redactSecrets(s string) string {
 	for _, p := range secretPatterns {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
-	return s
+	s = bearerPattern.ReplaceAllStringFunc(s, func(m string) string {
+		scheme, value, _ := strings.Cut(m, " ")
+		if plainWord.MatchString(strings.TrimSpace(value)) {
+			return m // e.g. "Basic authentication"
+		}
+		return scheme + " [removed]"
+	})
+
+	var sb strings.Builder
+	for pos := 0; ; {
+		m := secretLabel.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			sb.WriteString(s[pos:])
+			return sb.String()
+		}
+		start, end := pos+m[0], pos+m[1]
+		separator, space := s[pos+m[2]:pos+m[3]], s[pos+m[4]:pos+m[5]]
+		sb.WriteString(s[pos:end])
+		pos = end
+
+		value := ""
+		if v := secretValue.FindStringSubmatch(s[end:]); v != nil {
+			value = v[1] + v[2] + v[3] + v[4] // only one is set
+		}
+		unquoted := strings.TrimLeft(value, `\"'`)
+		redact := value != ""
+		if separator == ":" {
+			switch {
+			case start > 0 && s[start-1] == ':', // part of an ARN
+				strings.HasPrefix(unquoted, "arn:"),
+				strings.HasPrefix(unquoted, "https://"), strings.HasPrefix(unquoted, "http://"):
+				redact = false
+			case space != "" && unquoted == value:
+				// Either "password: secret" or "cannot get token: reason".
+				redact = looksSecret(value)
+			}
+		}
+		if redact {
+			sb.WriteString("[removed]")
+			pos += len(value)
+		}
+	}
+}
+
+// looksSecret checks if a word is unlikely to be part of a sentence.
+func looksSecret(word string) bool {
+	if len(word) < 20 && strings.HasSuffix(word, ":") {
+		return false // e.g. "oauth2: ..."
+	}
+	word = strings.TrimRight(word, ".,;:)")
+	letter := strings.ContainsFunc(word, unicode.IsLetter)
+	digit := strings.ContainsFunc(word, unicode.IsDigit)
+	return len(word) >= 6 && (letter && digit || len(word) >= 32 || strings.ContainsAny(word, "=+$!#%^*@~"))
 }
