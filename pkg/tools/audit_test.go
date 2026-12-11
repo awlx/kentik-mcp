@@ -1,8 +1,10 @@
 package tools_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,6 +23,7 @@ type auditServer struct {
 	pageSize int             // if it is less than requested
 	fail     map[int]string  // offset to body of error 500
 	stuck    bool            // ignores the offset
+	window   string          // "inclusive" or "exclusive" to apply the time range
 	requests []*http.Request // all of them
 }
 
@@ -38,8 +41,19 @@ func (s *auditServer) respond(r *http.Request) (int, string) {
 	if s.pageSize > 0 {
 		size = min(size, s.pageSize)
 	}
-	offset = min(offset, len(s.events))
-	page := s.events[offset:min(offset+size, len(s.events))]
+	var events auditEvents
+	for _, e := range s.events {
+		ctime, _ := e["ctime"].(string)
+		at, err := time.Parse(time.RFC3339, ctime)
+		start, _ := time.Parse(time.RFC3339, q.Get("startTime"))
+		end, _ := time.Parse(time.RFC3339, q.Get("endTime"))
+		if s.window != "" && err == nil && (at.Before(start) || at.After(end) || s.window == "exclusive" && (at.Equal(start) || at.Equal(end))) {
+			continue
+		}
+		events = append(events, e)
+	}
+	offset = min(offset, len(events))
+	page := events[offset:min(offset+size, len(events))]
 	data, err := json.Marshal(map[string]any{"events": page})
 	if err != nil {
 		return 500, err.Error()
@@ -87,6 +101,7 @@ func TestAuditLogRequest(t *testing.T) {
 		}{
 			{nil, now.Add(-24 * time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)},
 			{map[string]any{"end_time": "2025-01-31T12:00:00+02:00"}, "2025-01-30T10:00:00Z", "2025-01-31T10:00:00Z"},
+			{map[string]any{"start_time": "2025-01-30T00:00:00.9Z", "end_time": "2025-01-31T00:00:00.1Z"}, "2025-01-30T00:00:00Z", "2025-01-31T00:00:01Z"},
 			{map[string]any{"start_time": "2025-01-30T00:00:00Z", "end_time": "2025-01-31T00:00:00Z"}, "2025-01-30T00:00:00Z", "2025-01-31T00:00:00Z"},
 		} {
 			var s auditServer
@@ -206,13 +221,24 @@ func TestAuditLogRedaction(t *testing.T) {
 		"Authorization: Bearer hunter2", "Bearer hunter2hunter2hunter2", "https://u:hunter2@example.com/",
 		"x /user/reset_password/hunter2/y", "key " + opaque + "hunter2", "xoxb-hunter2hunter2", "ghp_hunter2hunter2",
 		"-----BEGIN PRIVATE KEY-----\nhunter2", "session_id='hunter2 x'",
+		"https://user:p@hunter2@example.com/hook", "https://user:p/hunter2@example.com", "https://user:p?hunter2@example.com",
+		"pwd=hunter2", "pass: hunter2", "db_pwd=hunter2", "dbPass=hunter2", "sig=hunter2", "password=a,hunter2",
+		"password=a;hunter2", `password="a\"b hunter2"`, "Cookie: a=1; b=hunter2", "Set-Cookie: a=1; b=hunter2",
+		`"Cookie": "a=1; b=hunter2"`, "Authorization: Digest a=1, b=hunter2", "Authorization=Custom a hunter2",
+		"https://example.com/hook?key=hunter2", "call /hook?hunter2", "hook?x=hunter2", "https://example.com/#hunter2",
+		"sk-proj-a1b2c3d4e5f6-hunter2",
 	} {
 		for _, field := range []string{"objectName", "titleField", "apiPath", "apiAction", "objectId", "kentikUserEmail", "source"} {
+			if field == "objectId" && (strings.HasPrefix(secret, "key ") || strings.HasPrefix(secret, "sk-")) {
+				continue // IDs may be random
+			}
 			e := auditUpdate(1)
 			e[field] = secret
 			got, _ := (&auditServer{events: auditEvents{e}}).callAudit(t, nil)
-			checkAbsent(t, got, "hunter2", opaque)
-			checkContains(t, got, "[redacted]")
+			checkAbsent(t, got, "hunter2", secret)
+			if field != "apiPath" || !strings.ContainsAny(secret, "?#") { // its query is removed
+				checkContains(t, got, "[redacted]")
+			}
 		}
 	}
 
@@ -226,11 +252,48 @@ func TestAuditLogRedaction(t *testing.T) {
 	for _, name := range []string{
 		"HundredGigabitEthernet10", "TwentyFiveGigE0/0/0/1", "customer_port_channel_100ge_ams_2", "edge1.ams1.example.com",
 		"00000000-1111-2222-3333-444444444444", "API token", "Reset password", "2001:db8::1", "/presets/5/x", "user@example.com",
+		"sk-bratislava-core1", "sk-bratislava-datacenter-core-router-1", "gha_runner_pool1", "Compass: north", "What changed? All",
 	} {
 		e := auditUpdate(1)
 		e["objectName"] = name
 		got, _ := (&auditServer{events: auditEvents{e}}).callAudit(t, nil)
 		checkContains(t, got, "device "+name+" |")
+	}
+}
+
+// TestAuditLogRandomIDs checks that IDs are shown even if they look random.
+func TestAuditLogRandomIDs(t *testing.T) {
+	const id = "0a1b2c3d4e5f0a1b2c3d4e5f"
+	e := auditUpdate(1)
+	e["objectId"], e["kentikUserId"], e["kentikUserEmail"] = id, id, ""
+	got, _ := (&auditServer{events: auditEvents{e}}).callAudit(t, map[string]any{"object": id})
+	checkContains(t, got, "(ID "+id+")", "user ID "+id)
+}
+
+// TestAuditLogRedactedFilter checks that filters neither miss redacted text
+// silently nor reveal it.
+func TestAuditLogRedactedFilter(t *testing.T) {
+	e := auditUpdate(1)
+	e["objectName"] = "BGP community: customer-x"
+	s := auditServer{events: auditEvents{e, auditUpdate(2)}}
+	right, _ := s.callAudit(t, map[string]any{"object": "customer-x"})
+	checkContains(t, right, "No matching changes found", "Warning: 1 other events may match too")
+	wrong, _ := s.callAudit(t, map[string]any{"object": "customer-y"})
+	cut := func(s string) string { _, after, _ := strings.Cut(s, "\n"); return after } // without the time
+	if cut(right) != cut(wrong) {
+		t.Errorf("a filter reveals redacted text:\n%s\n%s", right, wrong)
+	}
+
+	got, _ := s.callAudit(t, map[string]any{"object": "bgp comm"})
+	checkContains(t, got, "(1 events)")
+	checkAbsent(t, got, "Warning")
+	for _, args := range []map[string]any{
+		{"object": "customer-x", "user": "nobody"}, // certain not to match
+		{"object": "customer-x", "action": "delete"},
+		{"action": "update"},
+	} {
+		got, _ := s.callAudit(t, args)
+		checkAbsent(t, got, "Warning")
 	}
 }
 
@@ -246,9 +309,16 @@ func TestAuditLogPaging(t *testing.T) {
 		slices.Reverse(events)
 		return events
 	}
+	rotated := func(events auditEvents, n int) auditEvents {
+		return append(events[len(events)-n:len(events):len(events)], events[:len(events)-n]...)
+	}
+	oneSecond := auditUpdates(4000)
+	for _, e := range oneSecond {
+		e["ctime"] = "2025-01-31T11:59:59.5Z"
+	}
 	repeated := auditUpdates(150)
 	repeated = slices.Insert(repeated, 100, repeated[99], repeated[98])
-	noTime := auditUpdates(250)
+	noTime := auditUpdates(150)
 	delete(noTime[0], "ctime")
 
 	for _, tt := range []struct {
@@ -261,33 +331,48 @@ func TestAuditLogPaging(t *testing.T) {
 		absent   []string
 	}{
 		{"one page", auditServer{events: auditUpdates(3)}, nil, 2, 3, []string{"dev<2>"}, []string{"Warning", "Showing"}},
-		{"stops early", auditServer{events: auditUpdates(300)}, nil, 1, 50,
-			[]string{"dev<0>", "dev<49>", "Showing 50 of at least 100"}, []string{"Warning", "dev<50>"}},
+		{"newest first", auditServer{events: auditUpdates(300)}, nil, 5, 50,
+			[]string{"dev<0>", "dev<49>", "Showing 50 of at least 300"}, []string{"Warning", "dev<50>"}},
 		{"exactly the limit", auditServer{events: auditUpdates(100)}, map[string]any{"limit": 100}, 2, 100, nil, []string{"Warning", "Showing"}},
-		{"oldest first", auditServer{events: reversed(auditUpdates(250))}, nil, 4, 50,
-			[]string{"dev<0>", "dev<49>", "Showing 50 of 250"}, []string{"Warning", "dev<50>"}},
-		{"unknown time", auditServer{events: noTime}, nil, 4, 50, []string{"dev<1>", "Showing 50 of 250"}, []string{"dev<0>"}},
+		{"oldest first", auditServer{events: reversed(auditUpdates(200))}, nil, 3, 50,
+			[]string{"dev<0>", "dev<49>", "Showing 50 of 200"}, []string{"Warning", "dev<50>"}},
+		{"newest on last page", auditServer{events: rotated(auditUpdates(150), 100)}, nil, 3, 50,
+			[]string{"dev<0>", "dev<49>"}, []string{"Warning", "dev<50>"}},
+		{"many, newest first", auditServer{events: auditUpdates(2100)}, nil, 5, 50,
+			[]string{"dev<0>", "dev<49>", "of at least 300"}, []string{"Warning", "dev<50>"}},
+		{"many, oldest first", auditServer{events: reversed(auditUpdates(2100))}, nil, 5, 50,
+			[]string{"dev<0>", "dev<49>"}, []string{"Warning", "dev<50>"}},
+		{"many, newest on last page", auditServer{events: rotated(auditUpdates(2100), 2000)}, nil, 5, 50,
+			[]string{"dev<0>", "dev<49>"}, []string{"Warning", "dev<50>"}},
+		{"many, high limit", auditServer{events: reversed(auditUpdates(2100))}, map[string]any{"limit": 500}, 0, 500,
+			[]string{"dev<0>", "dev<499>"}, []string{"Warning", "dev<500>"}},
+		{"exclusive time range", auditServer{events: reversed(auditUpdates(2100)), window: "exclusive"}, map[string]any{"limit": 500}, 0, 500,
+			[]string{"dev<1>", "dev<499>"}, []string{"Warning", "dev<501>"}},
+		{"unknown time", auditServer{events: noTime}, nil, 3, 50, []string{"dev<1>", "Showing 50 of 150"}, []string{"dev<0>"}},
 		{"short pages", auditServer{events: auditUpdates(30), pageSize: 10}, nil, 4, 30, nil, []string{"Warning"}},
 		{"repeated events", auditServer{events: repeated}, map[string]any{"limit": 500}, 3, 150, nil, []string{"Warning"}},
-		{"too many", auditServer{events: reversed(auditUpdates(2100))}, nil, 20, 50,
-			[]string{"Warning: the list is incomplete: only 2000 events", "Those read are from 2025-01-30 01:01:00 to 2025-01-31 10:20:00, in UTC.", "of at least 2000"}, []string{"dev<0>"}},
-		{"too many to match", auditServer{events: auditUpdates(2100)}, map[string]any{"user": "nobody"}, 20, 0,
-			[]string{"No matching changes found", "among the events that could be read", "Warning: the list is incomplete"}, nil},
+		{"too many", auditServer{events: oneSecond}, nil, 0, 50,
+			[]string{"Warning: the list is incomplete: only ", "Any may be missing, even the newest."}, nil},
+		{"too many to match", auditServer{events: auditUpdates(4000)}, map[string]any{"user": "nobody"}, 30, 0,
+			[]string{"No matching changes found", "among the events that could be read", "Warning: the list is incomplete", "Only events before 2025-01-31 0"}, nil},
 		{"offset ignored", auditServer{events: auditUpdates(300), stuck: true}, map[string]any{"limit": 500}, 2, 100,
 			[]string{"Warning: the list is incomplete"}, nil},
 		{"later failure", auditServer{events: auditUpdates(300), fail: map[int]string{100: "oops"}}, map[string]any{"limit": 500}, 2, 100,
-			[]string{"Warning: the list is incomplete: reading failed after 100 events: API error 500: oops"}, nil},
+			[]string{"Warning: the list is incomplete: reading failed after 100 events: API error 500: oops. Any may be missing"}, nil},
 		{"failure without matches", auditServer{events: auditUpdates(300), fail: map[int]string{100: "oops"}}, map[string]any{"object": "x"}, 2, 0,
 			[]string{"among the events that could be read", "API error 500: oops"}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, isError := tt.server.callAudit(t, tt.args)
+			args := map[string]any{"start_time": "2025-01-28T12:00:00Z", "end_time": "2025-01-31T12:00:00Z"}
+			maps.Copy(args, tt.args)
+			tt.server.window = cmp.Or(tt.server.window, "inclusive")
+			got, isError := tt.server.callAudit(t, args)
 			if isError {
 				t.Error("unexpected error")
 			}
 			checkContains(t, got, tt.want...)
 			checkAbsent(t, got, tt.absent...)
-			if n := len(tt.server.requests); n != tt.requests {
+			if n := len(tt.server.requests); n != tt.requests && tt.requests > 0 || n > 30 {
 				t.Errorf("%d requests, want %d", n, tt.requests)
 			}
 			if n := strings.Count(got, "dev<"); n != tt.events {
