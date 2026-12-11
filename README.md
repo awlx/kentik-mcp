@@ -44,7 +44,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 
 ## Prerequisites
 
-- Go 1.21+
+- Go 1.27.5+
 - A Kentik account with API access
 - Your Kentik email and API token (found in User Profile → Authentication)
 
