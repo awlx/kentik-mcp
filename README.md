@@ -30,6 +30,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_get_bgp_metrics` | Check the reachability and path changes of a prefix over time |
 | `kentik_get_bgp_routes` | Get origins, RPKI status, upstreams and AS paths of a prefix, and compare them with an earlier time |
 | `kentik_list_alerts` | List active alerts, alarms, and anomaly detections |
+| `kentik_investigate_alert` | Show the traffic behind an alert: over time, and what changed compared to an earlier time |
 | `kentik_list_dimensions` | List all available query dimensions with descriptions |
 | `kentik_save_context` | Save a named query context (device group + filters) for reuse |
 | `kentik_list_contexts` | List saved query contexts |

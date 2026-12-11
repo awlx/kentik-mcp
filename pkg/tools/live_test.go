@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ import (
 //
 //	KENTIK_LIVE_TEST=1 go test ./pkg/tools -run TestLive -v
 //
-// It changes nothing, but generates a Data Explorer link. It makes about 50
+// It changes nothing, but generates a Data Explorer link. It makes about 60
 // requests, and logs counts and device statuses only, unless a tool fails.
 func TestLive(t *testing.T) {
 	if os.Getenv("KENTIK_LIVE_TEST") == "" {
@@ -129,7 +130,15 @@ func TestLive(t *testing.T) {
 	}
 
 	t.Run("alerts", func(t *testing.T) {
-		call(t, "kentik_list_alerts", map[string]any{"lookback_minutes": 1440})
+		got := call(t, "kentik_list_alerts", map[string]any{"lookback_minutes": 1440, "limit": 1})
+		if m := regexp.MustCompile(`(?m)\| ([0-9a-f-]{36}) \|$`).FindStringSubmatch(got); m != nil {
+			got := call(t, "kentik_investigate_alert", map[string]any{"alert_id": m[1]})
+			if strings.Contains(got, "API error") {
+				t.Error(got)
+			}
+		} else {
+			t.Log("there is no alert to investigate")
+		}
 	})
 	t.Run("capacity plans", func(t *testing.T) {
 		if plans := list(t, "kentik_list_capacity_plans", nil, "capacity"); len(plans) > 0 {

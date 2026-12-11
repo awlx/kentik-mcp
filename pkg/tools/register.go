@@ -30,6 +30,7 @@ func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	registerBGPTools(s, client)
 	registerSNMPTools(s, client)
 	registerAlertingTools(s, client)
+	registerAlertDrilldownTools(s, client)
 	registerSyntheticsTools(s, client)
 	registerLabelTools(s, client)
 	registerSiteTools(s, client)
