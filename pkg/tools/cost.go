@@ -95,6 +95,8 @@ func (n costNumber) plus(m costNumber) costNumber {
 	return costNumber{&sum}
 }
 
+func (n costNumber) isZero() bool { return n.value != nil && *n.value == 0 }
+
 // positive returns the number, or 0 if it is unknown or not positive.
 func (n costNumber) positive() float64 {
 	if n.value == nil {
@@ -123,7 +125,8 @@ type costSummary struct {
 // not be all there are, and the warning says why.
 type costMonth struct {
 	month   string // as YYYY-MM
-	rows    []costSummary
+	all     []costSummary
+	rows    []costSummary // those that match the filters
 	err     error
 	warning string
 }
@@ -159,11 +162,12 @@ func getCostMonth(ctx context.Context, client *kentik.Client, month string) *cos
 		if r.Currency == "" {
 			r.Currency = "(unknown currency)"
 		}
-		m.rows = append(m.rows, r)
+		m.all = append(m.all, r)
 	}
 	if other > 0 {
 		warnings = append(warnings, fmt.Sprintf("Kentik returned %d costs of other months, which are left out", other))
 	}
+	m.rows = m.all
 	m.warning = strings.Join(warnings, ", and ")
 	return m
 }
@@ -177,10 +181,13 @@ type costItem struct {
 	in, out  costNumber
 	statuses map[string]bool
 
-	// Costs with a known cost per Mbps, and the traffic that this implies.
-	// They leave out costs of 0, which have none.
+	// What the cost per Mbps is calculated from: costs and the traffic that
+	// Kentik charged them for, as implied by its cost per Mbps. The API does
+	// not say which direction that is.
 	ratedCost, ratedMbps float64
-	unrated              bool // if other costs have no cost per Mbps
+	noTraffic            bool // if some costs in ratedCost are for no traffic
+	free                 bool // if there are free links, which are left out
+	partial              bool // if other costs are left out, as their traffic is unknown
 }
 
 func (i *costItem) add(r costSummary) {
@@ -193,23 +200,31 @@ func (i *costItem) add(r costSummary) {
 	i.statuses[r.Status] = true
 	if r.Cost.value == nil {
 		i.unknown++
-		i.unrated = true
+		i.partial = true
 		return
 	}
-	i.cost += *r.Cost.value
-	cost, rate := r.Cost.positive(), r.CostPerMbps.positive()
+	cost, rate := *r.Cost.value, 0.0
+	if r.CostPerMbps.value != nil {
+		rate = *r.CostPerMbps.value
+	}
+	i.cost += cost
 	switch {
-	case cost > 0 && rate > 0:
+	case cost == 0:
+		i.free = true
+	case rate != 0 && cost/rate > 0:
 		i.ratedCost += cost
 		i.ratedMbps += cost / rate
-	case *r.Cost.value != 0:
-		i.unrated = true
+	case r.In.isZero() && r.Out.isZero(): // an idle link or a credit
+		i.ratedCost += cost
+		i.noTraffic = true
+	default:
+		i.partial = true
 	}
 }
 
-// rate returns the cost per Mbps, or 0 if unknown.
+// rate returns the cost per Mbps, or 0 if unknown. It may be partial.
 func (i *costItem) rate() float64 {
-	if i.unrated || i.ratedMbps == 0 {
+	if i.ratedMbps == 0 {
 		return 0
 	}
 	return i.ratedCost / i.ratedMbps
@@ -244,14 +259,19 @@ func (i *costItem) formatCost() string {
 }
 
 func (i *costItem) formatRate() string {
-	rate := i.rate()
 	switch {
-	case rate > 0:
-		return formatCostPerMbps(rate) + " " + i.currency
-	case !i.unrated:
-		return "-" // it is free
+	case i.ratedMbps > 0:
+		s := formatCostPerMbps(i.rate()) + " " + i.currency
+		if i.partial {
+			s += " (partial)"
+		}
+		return s
+	case i.partial:
+		return "?"
+	case i.noTraffic:
+		return "no paid traffic"
 	}
-	return "?"
+	return "-" // it is free
 }
 
 // changeSince formats the change of the cost since then, which is nil if
@@ -262,6 +282,8 @@ func (i *costItem) changeSince(then *costItem) string {
 		return "new"
 	case i.unknown > 0 || then.unknown > 0:
 		return "?"
+	case then.cost <= 0: // a percentage of a credit makes no sense
+		return "n/a"
 	}
 	return formatPercentChange(i.cost, then.cost)
 }
@@ -391,21 +413,22 @@ func costReport(ctx context.Context, client *kentik.Client, request mcp.CallTool
 	if current.err != nil {
 		return "", fmt.Errorf("failed to get costs of %s: %w", current.month, current.err)
 	}
-	if len(current.rows) == 0 {
+	if len(current.all) == 0 {
 		return noCosts(ctx, client, current)
-	}
-	all := current.rows
-	current.rows = slices.DeleteFunc(slices.Clone(all), func(r costSummary) bool { return !matches(r) })
-	if len(current.rows) == 0 {
-		return noMatchingCosts(current, all), nil
 	}
 
 	// The newest month comes first.
 	months := []*costMonth{current}
 	for n := 1; n < trend; n++ {
-		m := getCostMonth(ctx, client, last.AddDate(0, -n, 0).Format(monthFormat))
-		m.rows = slices.DeleteFunc(m.rows, func(r costSummary) bool { return !matches(r) })
-		months = append(months, m)
+		months = append(months, getCostMonth(ctx, client, last.AddDate(0, -n, 0).Format(monthFormat)))
+	}
+	found := false
+	for _, m := range months {
+		m.rows = slices.DeleteFunc(slices.Clone(m.all), func(r costSummary) bool { return !matches(r) })
+		found = found || len(m.rows) > 0
+	}
+	if !found {
+		return noMatchingCosts(months), nil
 	}
 
 	var sb strings.Builder
@@ -423,7 +446,9 @@ func costReport(ctx context.Context, client *kentik.Client, request mcp.CallTool
 		previous = months[1]
 	}
 	writeCostItems(&sb, current, previous, groupBy, limit)
-	writeExpensive(&sb, current)
+	if len(current.rows) > 0 {
+		writeExpensive(&sb, current)
+	}
 	writeCostNotes(&sb, months)
 	return sb.String(), nil
 }
@@ -461,16 +486,22 @@ func noCosts(ctx context.Context, client *kentik.Client, m *costMonth) (string, 
 }
 
 // noMatchingCosts lists what can be filtered by.
-func noMatchingCosts(m *costMonth, rows []costSummary) string {
+func noMatchingCosts(months []*costMonth) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "No costs of %s match the filters. There are costs for:\n", m.month)
+	period := "of " + months[0].month
+	if len(months) > 1 {
+		period = fmt.Sprintf("from %s to %s", months[len(months)-1].month, months[0].month)
+	}
+	fmt.Fprintf(&sb, "No costs %s match the filters. There are costs for:\n", period)
 	for _, f := range []struct{ name, groupBy string }{
 		{"Providers", "provider"}, {"Connectivity types", "connectivity_type"}, {"Sites", "site"},
 	} {
 		var names []string
-		for _, r := range rows {
-			if n := costGroupings[f.groupBy].names(r)[0]; n != "" && !slices.Contains(names, n) {
-				names = append(names, n)
+		for _, m := range months {
+			for _, r := range m.all {
+				if n := costGroupings[f.groupBy].names(r)[0]; n != "" && !slices.Contains(names, n) {
+					names = append(names, n)
+				}
 			}
 		}
 		slices.Sort(names)
@@ -480,9 +511,7 @@ func noMatchingCosts(m *costMonth, rows []costSummary) string {
 		}
 		fmt.Fprintf(&sb, "- %s: %s%s\n", f.name, tableCell(strings.Join(names, ", ")), more)
 	}
-	if m.warning != "" {
-		fmt.Fprintf(&sb, "\nWarning: the costs of %s are incomplete: %s.\n", m.month, m.warning)
-	}
+	writeCostWarnings(&sb, months)
 	return sb.String()
 }
 
@@ -498,7 +527,7 @@ func writeCostTrend(sb *strings.Builder, months []*costMonth, filtered bool) {
 				status = "failed"
 			case m.warning != "":
 				status = "incomplete"
-			case filtered:
+			case filtered && len(m.all) > 0:
 				status = "no matching costs"
 			}
 			fmt.Fprintf(sb, "| %s | ? | ? | ? | %s |\n", m.month, status)
@@ -545,7 +574,12 @@ func writeCostItems(sb *strings.Builder, current, previous *costMonth, groupBy s
 		align += "---:|"
 	}
 	columns = append(columns, "Cost per Mbps", "In", "Out", "Status")
-	fmt.Fprintf(sb, "### Costs\n\n| %s |\n|%s---:|---:|---:|---|\n", strings.Join(columns, " | "), align)
+	fmt.Fprintf(sb, "### Costs\n\n")
+	if len(items) == 0 {
+		fmt.Fprintf(sb, "No costs of %s match the filters.\n", current.month)
+	} else {
+		fmt.Fprintf(sb, "| %s |\n|%s---:|---:|---:|---|\n", strings.Join(columns, " | "), align)
+	}
 	for _, i := range items {
 		if shown[i.currency] >= limit {
 			hidden = append(hidden, i)
@@ -613,26 +647,30 @@ func writeCostItems(sb *strings.Builder, current, previous *costMonth, groupBy s
 func writeExpensive(sb *strings.Builder, m *costMonth) {
 	const top = 5
 	byCurrency := make(map[string][]*costItem)
-	var currencies, idle []string
+	var currencies, idle, unranked []string
 	for _, i := range costItems(m.rows, costGroupings["cost_group"].names) {
-		if i.rate() > 0 {
+		switch {
+		case i.partial && (i.cost > 0 || i.unknown > 0):
+			unranked = append(unranked, fmt.Sprintf("%s (%s, per Mbps: %s)", tableCell(i.name()), i.formatCost(), i.formatRate()))
+		case i.partial: // a credit
+		case i.rate() > 0:
 			if byCurrency[i.currency] == nil {
 				currencies = append(currencies, i.currency)
 			}
 			byCurrency[i.currency] = append(byCurrency[i.currency], i)
-		} else if i.cost > 0 {
+		case i.cost > 0:
 			idle = append(idle, fmt.Sprintf("%s (%s)", tableCell(i.name()), i.formatCost()))
 		}
 	}
 
 	sb.WriteString("### Most Expensive per Mbps\n\n")
 	if len(currencies) == 0 {
-		sb.WriteString("Kentik has no cost per Mbps for any of these costs.\n")
+		sb.WriteString("There is nothing to rank, as no cost per Mbps is known in full.\n")
 	}
 	for _, currency := range currencies {
 		items := byCurrency[currency]
 		if len(items) == 1 {
-			fmt.Fprintf(sb, "- %s: %s, the only one in %s\n", tableCell(items[0].name()), items[0].formatRate(), currency)
+			fmt.Fprintf(sb, "- %s: %s per Mbps, the only ranked one in %s\n", tableCell(items[0].name()), items[0].formatRate(), currency)
 			continue
 		}
 		var cost, mbps float64
@@ -646,25 +684,37 @@ func writeExpensive(sb *strings.Builder, m *costMonth) {
 			if i.rate() <= average*1.001 && i != items[0] {
 				break // no more above the average
 			}
-			fmt.Fprintf(sb, "- %s: %s per Mbps, %.1fx the average of %s, for %s a month\n", tableCell(i.name()),
+			fmt.Fprintf(sb, "- %s: %s per Mbps, %.1fx the average of %s of those ranked, for %s a month\n", tableCell(i.name()),
 				i.formatRate(), i.rate()/average, formatCostPerMbps(average), i.formatCost())
 		}
 	}
 	if len(currencies) > 0 {
 		sb.WriteString("\nThese are candidates to move traffic to cheaper links or to peering. Check the contract first: below a commit or with a flat rate, moving traffic saves nothing, and the cost per Mbps may be high only because the link is hardly used.\n")
 	}
-	if n := len(idle); n > 0 {
-		if n > 10 {
-			idle = append(idle[:10], fmt.Sprintf("and %d more", n-10))
+	for _, l := range []struct {
+		items []string
+		what  string
+	}{
+		{idle, "Paid for, but with no paid traffic"},
+		{unranked, "Not ranked, as the cost or traffic of some of their links is unknown"},
+	} {
+		if n := len(l.items); n > 0 {
+			if n > 10 {
+				l.items = append(l.items[:10], fmt.Sprintf("and %d more", n-10))
+			}
+			fmt.Fprintf(sb, "\n%s: %s.\n", l.what, strings.Join(l.items, ", "))
 		}
-		fmt.Fprintf(sb, "\nPaid for, but with no cost per Mbps, maybe as there is no traffic: %s.\n", strings.Join(idle, ", "))
 	}
 }
 
 func writeCostNotes(sb *strings.Builder, months []*costMonth) {
-	sb.WriteString("\nTraffic is the percentile that is billed (95th by default), not the average.")
-	currencies, unknown, repeated := make(map[string]bool), false, false
+	sb.WriteString("\nTraffic is the percentile that is billed (95th by default), not the average. Cost per Mbps includes what is paid for idle links.")
+	currencies, unknown, repeated, free, partial := make(map[string]bool), false, false, false, false
 	for _, m := range months {
+		for _, t := range costItems(m.rows, noNames) {
+			free = free || t.free && t.ratedMbps > 0
+			partial = partial || t.partial
+		}
 		seen := make(map[string]bool)
 		for _, r := range m.rows {
 			currencies[r.Currency] = true
@@ -677,16 +727,27 @@ func writeCostNotes(sb *strings.Builder, months []*costMonth) {
 			}
 		}
 	}
+	if free {
+		sb.WriteString(" It leaves out the traffic of free links, unlike In and Out.")
+	}
 	if len(currencies) > 1 {
 		sb.WriteString(" Costs in different currencies are not converted or added up.")
 	}
 	sb.WriteString("\n")
+	if partial {
+		sb.WriteString("\nWarning: for some links, Kentik does not know the cost, or which traffic it is for. A cost per Mbps that leaves them out is partial.\n")
+	}
 	if unknown {
 		sb.WriteString("\nWarning: Kentik does not know some costs (?), which are missing in the totals.\n")
 	}
 	if repeated {
 		sb.WriteString("\nWarning: some cost groups have the same cost several times, e.g. at different sites. If Kentik repeats the cost of the whole group, the totals are too high.\n")
 	}
+	writeCostWarnings(sb, months)
+}
+
+// writeCostWarnings writes which months are incomplete, and why.
+func writeCostWarnings(sb *strings.Builder, months []*costMonth) {
 	for _, m := range months {
 		if m.err != nil {
 			fmt.Fprintf(sb, "\nWarning: failed to get costs of %s: %v\n", m.month, m.err)
@@ -704,7 +765,7 @@ func formatMbps(n costNumber) string {
 }
 
 func formatCostPerMbps(v float64) string {
-	if v < 1 {
+	if math.Abs(v) < 1 {
 		return fmt.Sprintf("%.4f", v)
 	}
 	return formatMoney(v)
