@@ -17,7 +17,7 @@ import (
 //
 //	KENTIK_LIVE_TEST=1 go test ./pkg/tools -run TestLive -v
 //
-// It changes nothing, but generates a Data Explorer link. It makes about 60
+// It changes nothing, but generates a Data Explorer link. It makes about 65
 // requests, and logs counts and device statuses only, unless a tool fails.
 func TestLive(t *testing.T) {
 	if os.Getenv("KENTIK_LIVE_TEST") == "" {
@@ -144,6 +144,10 @@ func TestLive(t *testing.T) {
 		if plans := list(t, "kentik_list_capacity_plans", nil, "capacity"); len(plans) > 0 {
 			call(t, "kentik_get_capacity_plan", map[string]any{"plan_id": str(plans[0], "id")})
 		}
+	})
+	t.Run("costs", func(t *testing.T) {
+		call(t, "kentik_list_cost_providers", nil)
+		call(t, "kentik_transit_cost", nil)
 	})
 	t.Run("BGP", func(t *testing.T) {
 		if monitors := list(t, "kentik_list_bgp_monitors", nil, "monitors"); len(monitors) > 0 {

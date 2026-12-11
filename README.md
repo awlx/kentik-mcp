@@ -24,6 +24,8 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_capacity_plan` | Interface utilization relative to interface speed, with threshold filtering |
 | `kentik_list_capacity_plans` | List the capacity plans configured in Kentik |
 | `kentik_get_capacity_plan` | Get a capacity plan with utilization and runout dates |
+| `kentik_list_cost_providers` | List the providers configured in Connectivity Costs |
+| `kentik_transit_cost` | What providers cost per month, the trend, and the most expensive ones per Mbps |
 | `kentik_get_interface_counters` | Query per-interface bandwidth with description filtering |
 | `kentik_list_bgp_monitors` | List BGP monitors |
 | `kentik_get_bgp_monitor` | Get BGP monitor details |

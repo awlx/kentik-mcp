@@ -25,6 +25,7 @@ func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	registerPeeringTools(s, client)
 	registerMultiSiteTools(s, client)
 	registerCapacityPlanTools(s, client)
+	registerCostTools(s, client)
 	registerChangeTools(s, client)
 	registerTimeSeriesTools(s, client)
 	registerBGPTools(s, client)
