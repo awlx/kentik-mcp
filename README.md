@@ -51,6 +51,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_get_site` | Get site details |
 | `kentik_list_users` | List all users |
 | `kentik_get_user` | Get user details |
+| `kentik_audit_log` | Find out what was changed in Kentik, by whom and when |
 | `kentik_list_tags` | List flow tags |
 | `kentik_get_tag` | Get tag details |
 | `kentik_ai_advisor` | Ask Kentik's AI Advisor natural language questions about your network |

@@ -140,6 +140,9 @@ func TestLive(t *testing.T) {
 			t.Log("there is no alert to investigate")
 		}
 	})
+	t.Run("audit log", func(t *testing.T) {
+		call(t, "kentik_audit_log", nil)
+	})
 	t.Run("capacity plans", func(t *testing.T) {
 		if plans := list(t, "kentik_list_capacity_plans", nil, "capacity"); len(plans) > 0 {
 			call(t, "kentik_get_capacity_plan", map[string]any{"plan_id": str(plans[0], "id")})
