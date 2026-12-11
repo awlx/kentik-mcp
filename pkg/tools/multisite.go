@@ -117,7 +117,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 				},
 			}
 
-			data, queryErr := client.V5("POST", "/query/topXdata", body)
+			data, queryErr := client.Query("/topXdata", body)
 			if queryErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Query failed: %v\n\n", site, queryErr))
 				continue

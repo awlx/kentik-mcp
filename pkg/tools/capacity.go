@@ -83,7 +83,7 @@ func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.V5("POST", "/query/topXdata", body)
+		data, err := client.Query("/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Query failed: %v", err)), nil
 		}

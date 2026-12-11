@@ -366,7 +366,7 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.V5("POST", "/query/topXdata", body)
+		data, err := client.Query("/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to query data: %v", err)), nil
 		}
@@ -395,26 +395,14 @@ func resolveDeviceShortcuts(client *kentik.Client, request mcp.CallToolRequest) 
 
 // resolveDevicesBySite fetches all devices and returns names matching the site.
 func resolveDevicesBySite(client *kentik.Client, siteName string) ([]string, error) {
-	data, err := client.V5("GET", "/devices", nil)
+	devices, err := listDevices(client)
 	if err != nil {
-		return nil, err
-	}
-	var resp struct {
-		Devices []struct {
-			Name   string `json:"device_name"`
-			Status string `json:"device_status"`
-			Site   struct {
-				Name string `json:"site_name"`
-			} `json:"site"`
-		} `json:"devices"`
-	}
-	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, err
 	}
 	var names []string
 	siteNameLower := strings.ToLower(siteName)
-	for _, d := range resp.Devices {
-		if d.Status == "V" && strings.Contains(strings.ToLower(d.Site.Name), siteNameLower) {
+	for _, d := range devices {
+		if d.active() && strings.Contains(strings.ToLower(d.Site.Name), siteNameLower) {
 			names = append(names, d.Name)
 		}
 	}
@@ -423,26 +411,14 @@ func resolveDevicesBySite(client *kentik.Client, siteName string) ([]string, err
 
 // resolveDevicesByLabel fetches all devices and returns names matching the label.
 func resolveDevicesByLabel(client *kentik.Client, label string) ([]string, error) {
-	data, err := client.V5("GET", "/devices", nil)
+	devices, err := listDevices(client)
 	if err != nil {
-		return nil, err
-	}
-	var resp struct {
-		Devices []struct {
-			Name   string `json:"device_name"`
-			Status string `json:"device_status"`
-			Labels []struct {
-				Name string `json:"name"`
-			} `json:"labels"`
-		} `json:"devices"`
-	}
-	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, err
 	}
 	var names []string
 	labelLower := strings.ToLower(label)
-	for _, d := range resp.Devices {
-		if d.Status != "V" {
+	for _, d := range devices {
+		if !d.active() {
 			continue
 		}
 		for _, l := range d.Labels {
@@ -486,11 +462,11 @@ func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 
 		// Run both queries
-		bytesData, err := client.V5("POST", "/query/topXdata", mkBody(bytesQuery))
+		bytesData, err := client.Query("/topXdata", mkBody(bytesQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Bytes query failed: %v", err)), nil
 		}
-		fpsData, err := client.V5("POST", "/query/topXdata", mkBody(fpsQuery))
+		fpsData, err := client.Query("/topXdata", mkBody(fpsQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("FPS query failed: %v", err)), nil
 		}
@@ -864,7 +840,7 @@ func makeQueryURLHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.V5("POST", "/query/url", body)
+		data, err := client.Query("/url", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get query URL: %v", err)), nil
 		}

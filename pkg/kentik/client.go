@@ -15,36 +15,37 @@ type Config struct {
 	Email    string
 	APIToken string
 	Region   string // "US" (default) or "EU"
+
+	// HTTPClient overrides the default HTTP client if set.
+	HTTPClient *http.Client
 }
 
 // Client is an HTTP client for the Kentik API.
 type Client struct {
-	email    string
-	apiToken string
-	v5Base   string
-	v6Base   string
-	http     *http.Client
+	email     string
+	apiToken  string
+	v6Base    string
+	queryBase string
+	http      *http.Client
 }
 
 // NewClient creates a new Kentik API client.
 func NewClient(cfg Config) *Client {
 	region := strings.ToUpper(cfg.Region)
-	var v5Base, v6Base string
+	tld := "com"
 	if region == "EU" {
-		v5Base = "https://api.kentik.eu/api/v5"
-		v6Base = "https://grpc.api.kentik.eu"
-	} else {
-		v5Base = "https://api.kentik.com/api/v5"
-		v6Base = "https://grpc.api.kentik.com"
+		tld = "eu"
+	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 120 * time.Second}
 	}
 	return &Client{
-		email:    cfg.Email,
-		apiToken: cfg.APIToken,
-		v5Base:   v5Base,
-		v6Base:   v6Base,
-		http: &http.Client{
-			Timeout: 120 * time.Second,
-		},
+		email:     cfg.Email,
+		apiToken:  cfg.APIToken,
+		v6Base:    "https://grpc.api.kentik." + tld,
+		queryBase: "https://api.kentik." + tld + "/api/v5/query",
+		http:      httpClient,
 	}
 }
 
@@ -92,16 +93,17 @@ func (c *Client) doRequest(method, url string, body interface{}) (json.RawMessag
 	return json.RawMessage(respBody), nil
 }
 
-// V5 makes a request to the Kentik V5 REST API.
-// path should start with "/" e.g. "/devices".
-func (c *Client) V5(method, path string, body interface{}) (json.RawMessage, error) {
-	url := c.v5Base + path
-	return c.doRequest(method, url, body)
-}
-
 // V6 makes a request to the Kentik V6 gRPC-gateway API.
 // path should be the full path e.g. "/synthetics/v202309/tests".
 func (c *Client) V6(method, path string, body interface{}) (json.RawMessage, error) {
 	url := c.v6Base + path
 	return c.doRequest(method, url, body)
+}
+
+// Query posts to the Kentik Query API, e.g. "/topXdata".
+//
+// Kentik has no V6 API for flow queries, so this is the only remaining use of
+// V5. Use V6 for everything else.
+func (c *Client) Query(path string, body interface{}) (json.RawMessage, error) {
+	return c.doRequest("POST", c.queryBase+path, body)
 }

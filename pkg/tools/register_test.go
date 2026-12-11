@@ -17,9 +17,15 @@ import (
 // initialized client for it. No requests reach the Kentik API.
 func connect(t *testing.T) *client.Client {
 	t.Helper()
+	return connectWith(t, kentik.Config{Email: "user@example.com", APIToken: "test"})
+}
+
+// connectWith is like connect, with a Kentik client for cfg.
+func connectWith(t *testing.T, cfg kentik.Config) *client.Client {
+	t.Helper()
 
 	s := server.NewMCPServer("test", "0.0.0", server.WithToolCapabilities(false))
-	tools.RegisterAll(s, kentik.NewClient(kentik.Config{Email: "user@example.com", APIToken: "test"}))
+	tools.RegisterAll(s, kentik.NewClient(cfg))
 
 	c, err := client.NewInProcessClient(s)
 	if err != nil {

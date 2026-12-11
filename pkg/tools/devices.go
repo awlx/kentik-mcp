@@ -5,12 +5,48 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
+
+const devicesPath = "/device/v202504beta2/device"
+
+// device holds the fields of a V6 device that the tools use.
+type device struct {
+	ID      string `json:"id"`
+	Name    string `json:"deviceName"`
+	Type    string `json:"deviceType"`
+	Subtype string `json:"deviceSubtype"`
+	Status  string `json:"deviceStatus"`
+	SNMPIP  string `json:"deviceSnmpIp"`
+	Site    struct {
+		Name string `json:"siteName"`
+	} `json:"site"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+func (d device) active() bool { return d.Status == "V" }
+
+// listDevices fetches all devices, including inactive ones.
+func listDevices(client *kentik.Client) ([]device, error) {
+	data, err := client.V6("GET", devicesPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Devices []device `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("parse devices: %w", err)
+	}
+	return resp.Devices, nil
+}
 
 func registerDeviceTools(s *server.MCPServer, client *kentik.Client) {
 	listDevices := mcp.NewTool("kentik_list_devices",
@@ -50,7 +86,7 @@ func registerDeviceTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V5("GET", "/devices", nil)
+		data, err := client.V6("GET", devicesPath, nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
 		}
@@ -64,7 +100,7 @@ func makeGetDeviceHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V5("GET", fmt.Sprintf("/device/%s", deviceID), nil)
+		data, err := client.V6("GET", devicesPath+"/"+url.PathEscape(deviceID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get device: %v", err)), nil
 		}
@@ -83,30 +119,9 @@ func formatJSON(data json.RawMessage) string {
 
 func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V5("GET", "/devices", nil)
+		devices, err := listDevices(client)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list devices: %v", err)), nil
-		}
-
-		var resp struct {
-			Devices []struct {
-				ID          string `json:"id"`
-				Name        string `json:"device_name"`
-				Type        string `json:"device_type"`
-				Subtype     string `json:"device_subtype"`
-				Status      string `json:"device_status"`
-				SNMPIP      string `json:"device_snmp_ip"`
-				Description string `json:"device_description"`
-				Site        struct {
-					Name string `json:"site_name"`
-				} `json:"site"`
-				Labels []struct {
-					Name string `json:"name"`
-				} `json:"labels"`
-			} `json:"devices"`
-		}
-		if err := json.Unmarshal(data, &resp); err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("Failed to parse devices: %v", err)), nil
 		}
 
 		nameFilter, _ := request.RequireString("name_filter")
@@ -131,8 +146,8 @@ func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			"ID", "Name", "Site", "Type", "Status", "SNMP IP", "Labels"))
 		result.WriteString(strings.Repeat("-", 140) + "\n")
 
-		for _, d := range resp.Devices {
-			if activeOnly && d.Status != "V" {
+		for _, d := range devices {
+			if activeOnly && !d.active() {
 				continue
 			}
 			if nameFilter != "" && !strings.Contains(strings.ToLower(d.Name), nameFilter) {
@@ -162,7 +177,7 @@ func makeSearchDevicesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			status := "Active"
-			if d.Status != "V" {
+			if !d.active() {
 				status = d.Status
 			}
 			labelNames := make([]string, 0, len(d.Labels))
