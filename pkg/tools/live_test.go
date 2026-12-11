@@ -16,7 +16,7 @@ import (
 //
 //	KENTIK_LIVE_TEST=1 go test ./pkg/tools -run TestLive -v
 //
-// It changes nothing, but generates a Data Explorer link. It makes about 35
+// It changes nothing, but generates a Data Explorer link. It makes about 50
 // requests, and logs counts and device statuses only, unless a tool fails.
 func TestLive(t *testing.T) {
 	if os.Getenv("KENTIK_LIVE_TEST") == "" {
@@ -131,11 +131,26 @@ func TestLive(t *testing.T) {
 	t.Run("alerts", func(t *testing.T) {
 		call(t, "kentik_list_alerts", map[string]any{"lookback_minutes": 1440})
 	})
+	t.Run("capacity plans", func(t *testing.T) {
+		if plans := list(t, "kentik_list_capacity_plans", nil, "capacity"); len(plans) > 0 {
+			call(t, "kentik_get_capacity_plan", map[string]any{"plan_id": str(plans[0], "id")})
+		}
+	})
+	t.Run("BGP", func(t *testing.T) {
+		if monitors := list(t, "kentik_list_bgp_monitors", nil, "monitors"); len(monitors) > 0 {
+			call(t, "kentik_get_bgp_monitor", map[string]any{"monitor_id": str(monitors[0], "id")})
+		}
+		const prefix = "8.8.8.0/24"
+		call(t, "kentik_get_bgp_metrics", map[string]any{"prefix": prefix})
+		call(t, "kentik_get_bgp_routes", map[string]any{"prefix": prefix})
+	})
 	// Flow queries, of all devices. Run them all, as they can fail separately.
 	for tool, args := range map[string]map[string]any{
 		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
 		"kentik_query_compare":          {"dimension": "AS_dst"},
 		"kentik_query_toptalkers":       {"rank_by": "dst_port", "port": 443},
+		"kentik_query_changes":          {"dimension": "AS_dst"},
+		"kentik_query_timeseries":       {"dimension": "AS_dst"},
 		"kentik_capacity_plan":          {},
 		"kentik_get_interface_counters": {},
 		"kentik_query_url":              {"metric": "bytes", "dimension": "AS_dst"},

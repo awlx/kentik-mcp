@@ -96,7 +96,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 		}
 
 		if direction == "out" || direction == "both" {
-			q := buildQuery("InterfaceID_src")
+			q := buildQuery("InterfaceID_dst")
 			body := map[string]interface{}{
 				"queries": []map[string]interface{}{
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
@@ -107,7 +107,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 		}
 
 		if direction == "in" || direction == "both" {
-			q := buildQuery("InterfaceID_dst")
+			q := buildQuery("InterfaceID_src")
 			body := map[string]interface{}{
 				"queries": []map[string]interface{}{
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},

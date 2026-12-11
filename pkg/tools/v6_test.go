@@ -130,7 +130,7 @@ func TestRequests(t *testing.T) {
 		{"kentik_query_url", query, []string{devicesURL, queryURL}},
 		{"kentik_query_toptalkers", map[string]any{"rank_by": "dst_asn", "device_label": "border"}, []string{devicesURL, topXURL}},
 		{"kentik_compare_sites", map[string]any{"sites": "AMS", "dimension": "AS_dst"}, []string{devicesURL, topXURL}},
-		{"kentik_capacity_plan", nil, []string{devicesURL, topXURL}},
+		{"kentik_capacity_plan", nil, []string{devicesURL, topXURL, topXURL, interfacesURL}},
 		{"kentik_get_interface_counters", map[string]any{"direction": "in"}, []string{devicesURL, topXURL}},
 	}
 	for _, tt := range tests {
@@ -254,6 +254,8 @@ func TestUnresolvedDevices(t *testing.T) {
 		"kentik_query_compare":          {"dimension": "AS_dst"},
 		"kentik_query_toptalkers":       {"rank_by": "dst_ip"},
 		"kentik_capacity_plan":          {},
+		"kentik_query_changes":          {"dimension": "AS_dst"},
+		"kentik_query_timeseries":       {},
 		"kentik_get_interface_counters": {},
 	}
 	for name, responses := range map[string]map[string]string{
@@ -282,6 +284,8 @@ func TestDeviceSelection(t *testing.T) {
 		"kentik_query_url":              {"metric": "bytes", "dimension": "AS_dst"},
 		"kentik_query_toptalkers":       {"rank_by": "dst_ip"},
 		"kentik_capacity_plan":          {},
+		"kentik_query_changes":          {"dimension": "AS_dst"},
+		"kentik_query_timeseries":       {},
 		"kentik_get_interface_counters": {},
 	}
 	const (
@@ -345,6 +349,8 @@ func TestFilters(t *testing.T) {
 		"kentik_query_compare":    {"dimension": "AS_dst"},
 		"kentik_query_url":        {"metric": "bytes", "dimension": "AS_dst"},
 		"kentik_query_toptalkers": {"rank_by": "dst_ip"},
+		"kentik_query_changes":    {"dimension": "AS_dst"},
+		"kentik_query_timeseries": {},
 		"kentik_compare_sites":    {"sites": "AMS", "dimension": "AS_dst"},
 	}
 	tests := []struct {
