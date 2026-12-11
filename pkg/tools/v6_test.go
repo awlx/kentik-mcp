@@ -170,7 +170,7 @@ func TestSearchDevices(t *testing.T) {
 func TestQueryDeviceShortcuts(t *testing.T) {
 	for param, value := range map[string]string{"site_name": "ams", "device_label": "border"} {
 		t.Run(param, func(t *testing.T) {
-			f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{}`}}
+			f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{"results":[{"data":[]}]}`}}
 			f.call(t, "kentik_query_toptalkers", map[string]any{"rank_by": "dst_ip", param: value})
 			body := f.bodies[len(f.bodies)-1]
 			if !strings.Contains(body, `"device_name":"edge1"`) || !strings.Contains(body, `"all_selected":false`) {
@@ -259,8 +259,8 @@ func TestUnresolvedDevices(t *testing.T) {
 		"kentik_get_interface_counters": {},
 	}
 	for name, responses := range map[string]map[string]string{
-		"no match":   {devicesURL: devicesJSON, topXURL: `{}`},
-		"API failed": {topXURL: `{}`},
+		"no match":   {devicesURL: devicesJSON, topXURL: `{"results":[{"data":[]}]}`},
+		"API failed": {topXURL: `{"results":[{"data":[]}]}`},
 	} {
 		for tool, args := range tools {
 			for _, param := range []string{"site_name", "device_label"} {
@@ -316,7 +316,7 @@ func TestDeviceSelection(t *testing.T) {
 	for tool, base := range tools {
 		for _, tt := range tests {
 			t.Run(tool+"/"+tt.name, func(t *testing.T) {
-				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{}`, queryURL: `{}`}}
+				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{"results":[{"data":[]}]}`, queryURL: `{}`}}
 				args := maps.Clone(base)
 				maps.Copy(args, tt.args)
 				res := f.call(t, tool, args)
@@ -361,6 +361,7 @@ func TestFilters(t *testing.T) {
 		{"string", map[string]any{"port": "443"}, `"filterField":"l4_dst_port","filterValue":"443"`},
 		{"number", map[string]any{"port": 443}, `"filterField":"l4_dst_port","filterValue":"443"`},
 		{"large number", map[string]any{"dst_as": 4200000000}, `"filterField":"dst_as","filterValue":"4200000000"`},
+		{"address", map[string]any{"src_ip": "192.0.2.1"}, `"filterField":"inet_src_addr","filterValue":"192.0.2.1","operator":"ILIKE"`},
 		{"list", map[string]any{"port": "80, 443"}, `"connector":"Any","filters":[{"filterField":"l4_dst_port","filterValue":"80","operator":"="},{"filterField":"l4_dst_port","filterValue":"443"`},
 		{"JSON", map[string]any{"filters_json": `{"filterGroups":[{"x":1}]}`}, `"filterGroups":[{"x":1}]`},
 		{"null", map[string]any{"port": nil}, `"all_selected"`},
@@ -375,7 +376,7 @@ func TestFilters(t *testing.T) {
 	for tool, base := range tools {
 		for _, tt := range tests {
 			t.Run(tool+"/"+tt.name, func(t *testing.T) {
-				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{}`, queryURL: `{}`}}
+				f := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{"results":[{"data":[]}]}`, queryURL: `{}`}}
 				args := maps.Clone(base)
 				maps.Copy(args, tt.args)
 				res := f.call(t, tool, args)
@@ -427,7 +428,7 @@ func TestNumericNameFilters(t *testing.T) {
 // fails or finds none.
 func TestNoDevicesToQuery(t *testing.T) {
 	for _, devices := range []string{`{"devices":[]}`, strings.ReplaceAll(devicesJSON, `"V"`, `"D"`), "not JSON"} {
-		f := &fakeKentik{responses: map[string]string{devicesURL: devices, topXURL: `{}`}}
+		f := &fakeKentik{responses: map[string]string{devicesURL: devices, topXURL: `{"results":[{"data":[]}]}`}}
 		if res := f.call(t, "kentik_query_toptalkers", map[string]any{"rank_by": "dst_ip"}); !res.IsError || len(f.requests) != 1 {
 			t.Errorf("devices %s: ran a query: %v", devices, f.requests)
 		}
@@ -447,7 +448,7 @@ func TestInactiveDevices(t *testing.T) {
 func TestIncompleteWarnings(t *testing.T) {
 	devices := strings.TrimSuffix(devicesJSON, "}") + `,"invalidCount":2}`
 	f := &fakeKentik{responses: map[string]string{
-		devicesURL: devices, interfacesURL: `{"interfaces":[],"invalidCount":3}`, topXURL: `{}`,
+		devicesURL: devices, interfacesURL: `{"interfaces":[],"invalidCount":3}`, topXURL: `{"results":[{"data":[]}]}`,
 	}}
 	for tool, args := range map[string]map[string]any{
 		"kentik_search_devices":      nil,

@@ -210,8 +210,9 @@ func bgpMetrics(client *kentik.Client, request mcp.CallToolRequest) (string, err
 	byValue := func(a, b sample) int { return cmp.Compare(a.value, b.value) }
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "## BGP Metrics for %s\n\n%s to %s UTC\n\n", target.Prefix, utc(start), utc(end))
-	sb.WriteString("| Prefix | Reachability now | Lowest | Lowest at (UTC) | Path changes | Most at (UTC) |\n|---|---:|---:|---|---:|---|\n")
+	sb.WriteString("| Prefix | Reachability at end | Lowest | Lowest at (UTC) | Path changes | Most at (UTC) |\n|---|---:|---:|---|---:|---|\n")
 	var dips []string
+	compared := false // any reachability with an earlier one
 	prefixes := slices.Sorted(maps.Keys(byPrefix))
 	for _, prefix := range prefixes {
 		s := byPrefix[prefix]
@@ -223,6 +224,7 @@ func bgpMetrics(client *kentik.Client, request mcp.CallToolRequest) (string, err
 			low := slices.MinFunc(s.reach, byValue)
 			lowest, lowestAt = fmt.Sprintf("%.1f%%", low.value), utc(low.time)
 			for i, r := range s.reach {
+				compared = compared || i > 0
 				if i > 0 && r.value != s.reach[i-1].value {
 					dips = append(dips, fmt.Sprintf("| %s | %s | %.1f%% | %.1f%% |", utc(r.time), prefix, s.reach[i-1].value, r.value))
 				}
@@ -241,6 +243,10 @@ func bgpMetrics(client *kentik.Client, request mcp.CallToolRequest) (string, err
 		fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s |\n", prefix, last, lowest, lowestAt, total, mostAt)
 	}
 
+	if !compared {
+		sb.WriteString("\nThere is not enough data to tell if reachability changed.\n")
+		return sb.String(), nil
+	}
 	if len(dips) == 0 {
 		sb.WriteString("\nReachability did not change.\n")
 		return sb.String(), nil
@@ -441,14 +447,21 @@ func bgpRoutes(client *kentik.Client, request mcp.CallToolRequest) (string, erro
 
 // writeBGPChanges summarizes how routes differ from old.
 func writeBGPChanges(sb *strings.Builder, oldTime string, old, routes []bgpRoute) {
-	then := make(map[string]bgpRoute)
-	for _, r := range old {
-		then[r.viewpoint()] = r
+	// A viewpoint may have several routes, in any order.
+	type routeSet struct{ origins, paths map[string]bool }
+	group := func(routes []bgpRoute) map[string]routeSet {
+		sets := make(map[string]routeSet)
+		for _, r := range routes {
+			v := r.viewpoint()
+			if _, ok := sets[v]; !ok {
+				sets[v] = routeSet{make(map[string]bool), make(map[string]bool)}
+			}
+			sets[v].origins[strconv.FormatUint(uint64(r.Origin), 10)] = true
+			sets[v].paths[r.path()] = true
+		}
+		return sets
 	}
-	now := make(map[string]bgpRoute)
-	for _, r := range routes {
-		now[r.viewpoint()] = r
-	}
+	then, now := group(old), group(routes)
 	var origins, paths, gained, lost int
 	for v, r := range now {
 		o, ok := then[v]
@@ -456,10 +469,10 @@ func writeBGPChanges(sb *strings.Builder, oldTime string, old, routes []bgpRoute
 			gained++
 			continue
 		}
-		if o.Origin != r.Origin {
+		if !maps.Equal(o.origins, r.origins) {
 			origins++
 		}
-		if o.path() != r.path() {
+		if !maps.Equal(o.paths, r.paths) {
 			paths++
 		}
 	}

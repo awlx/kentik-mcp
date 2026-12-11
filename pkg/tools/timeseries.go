@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ func registerTimeSeriesTools(s *server.MCPServer, client *kentik.Client) {
 			mcp.Description("Start time in UTC, as 'YYYY-MM-DD HH:mm:00'."),
 		),
 		mcp.WithString("ending_time",
-			mcp.Description("End time in UTC, as 'YYYY-MM-DD HH:mm:00'. Needs starting_time. Default: now"),
+			mcp.Description("End time in UTC, as 'YYYY-MM-DD HH:mm:00'. Needs starting_time. Default: 5 minutes ago, as the newest data may be incomplete."),
 		),
 		mcp.WithNumber("topx",
 			mcp.Description("Number of series (1-10). Default: 5"),
@@ -65,14 +66,7 @@ type series struct {
 
 // peak returns the point with the highest value.
 func (s series) peak() point {
-	return slices.MaxFunc(s.points, func(a, b point) int {
-		if a.value < b.value {
-			return -1
-		} else if a.value > b.value {
-			return 1
-		}
-		return 0
-	})
+	return slices.MaxFunc(s.points, func(a, b point) int { return cmp.Compare(a.value, b.value) })
 }
 
 // timeSeries returns the time series of a row in order, as
@@ -104,7 +98,7 @@ func (r flowRow) timeSeries() (points []point, interval int64) {
 			break // there is only one, as the query has one raw aggregate
 		}
 	}
-	slices.SortFunc(points, func(a, b point) int { return int(a.time - b.time) })
+	slices.SortFunc(points, func(a, b point) int { return cmp.Compare(a.time, b.time) })
 	return points, interval
 }
 
@@ -114,10 +108,6 @@ func queryTimeSeries(client *kentik.Client, request mcp.CallToolRequest, devices
 		return "", err
 	}
 	metric, err := optionalChoice(request, "metric", "bytes", "in_bytes", "out_bytes", "packets", "in_packets", "out_packets")
-	if err != nil {
-		return "", err
-	}
-	lookback, err := optionalInt(request, "lookback_seconds", 3600, 60, 366*86400)
 	if err != nil {
 		return "", err
 	}
@@ -145,17 +135,20 @@ func queryTimeSeries(client *kentik.Client, request mcp.CallToolRequest, devices
 	switch {
 	case start.IsZero() && !end.IsZero():
 		return "", errors.New("ending_time needs starting_time")
-	case start.IsZero():
-		query["lookback_seconds"] = lookback
-	default:
-		if end.IsZero() {
-			end = time.Now().UTC().Truncate(time.Minute)
-		}
-		if !start.Before(end) {
-			return "", errors.New("starting_time must be before ending_time")
-		}
-		setWindow(query, start, end)
+	case end.IsZero():
+		end = time.Now().UTC().Add(-ingestDelay).Truncate(time.Minute)
 	}
+	if start.IsZero() {
+		lookback, err := optionalInt(request, "lookback_seconds", 3600, 60, 366*86400)
+		if err != nil {
+			return "", err
+		}
+		start = end.Add(-time.Duration(lookback) * time.Second)
+	}
+	if !start.Before(end) {
+		return "", fmt.Errorf("starting_time must be before %s", end.Format(queryTimeFormat))
+	}
+	setWindow(query, start, end)
 
 	// The result has time series only if an aggregate is raw.
 	m := flowMetrics[metric]
@@ -245,7 +238,10 @@ func formatTimeSeries(all []series, metric string, interval int64, maxPoints int
 				sb.WriteString(" - |")
 				continue
 			}
-			fmt.Fprintf(&sb, " %s |", formatRate(b.sum/b.n, metric))
+			// Intervals without flows have no point. The last bucket may be
+			// shorter.
+			n := min(perBucket, (last-t)/unit+1)
+			fmt.Fprintf(&sb, " %s |", formatRate(b.sum/max(b.n, float64(n)), metric))
 		}
 		sb.WriteString("\n")
 	}

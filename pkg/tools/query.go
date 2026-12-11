@@ -311,8 +311,8 @@ func buildFilters(request mcp.CallToolRequest) (map[string]interface{}, error) {
 				continue
 			}
 			op := "="
-			// Use CIDR matching for IP filters with /
-			if strings.Contains(v, "/") && (cf.field == "inet_src_addr" || cf.field == "inet_dst_addr") {
+			// Addresses, with or without a prefix length, only support ILIKE
+			if cf.field == "inet_src_addr" || cf.field == "inet_dst_addr" {
 				op = "ILIKE"
 			}
 			filters = append(filters, map[string]interface{}{

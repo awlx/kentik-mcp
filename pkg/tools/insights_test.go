@@ -141,6 +141,11 @@ func TestCapacityPlan(t *testing.T) {
 		t.Errorf("threshold without speeds: %s", text(t, res))
 	}
 
+	failed := &fakeKentik{responses: map[string]string{devicesURL: devicesJSON, topXURL: `{"error":"overloaded"}`}}
+	if res := failed.call(t, "kentik_capacity_plan", nil); !res.IsError || !strings.Contains(text(t, res), "overloaded") {
+		t.Errorf("error hidden: %s", text(t, res))
+	}
+
 	s = newServer()
 	s.rows = func(map[string]any) []map[string]any {
 		var rows []map[string]any
@@ -226,6 +231,11 @@ func TestQueryChanges(t *testing.T) {
 	got = text(t, newServer().callFlow(t, "kentik_query_changes", args))
 	checkContains(t, got, "| fresh | ? | 500.00 Mbps | +500.00 Mbps | ? | not in baseline top |", "| gone |", "upper bounds")
 
+	// The total is told apart from a query by the same dimension.
+	traffic := map[string]any{"dimension": "Traffic", "ending_time": args["ending_time"]}
+	checkContains(t, text(t, newServer().callFlow(t, "kentik_query_changes", traffic)),
+		"avg 5.00 Gbps", "| Total | 10.00 Gbps | 5.00 Gbps |")
+
 	then = nil
 	checkContains(t, text(t, newServer().callFlow(t, "kentik_query_changes", args)), "may not be a real change")
 
@@ -244,11 +254,11 @@ func TestQueryChanges(t *testing.T) {
 }
 
 func TestQueryTimeSeries(t *testing.T) {
-	const start = 1741435200000 // 2025-03-08 12:00
+	const start = int64(1741435200000) // 2025-03-08 12:00
 	row := func(key string, values ...float64) map[string]any {
 		var points []any
 		for i, v := range values {
-			points = append(points, []any{start + i*60000, v, 60})
+			points = append(points, []any{start + int64(i)*60000, v, 60})
 		}
 		r := map[string]any{"key": key, "avg_bits_per_sec": 2e9, "timeSeries": map[string]any{}}
 		if points != nil {
@@ -268,7 +278,7 @@ func TestQueryTimeSeries(t *testing.T) {
 		"| 2025-03-08 12:01:00 | 9.00 Gbps | - |")
 	checkAbsent(t, got, "rest", "average of")
 	q := s.queries[0]
-	if dimension(q) != "Traffic" || q["lookback_seconds"] != 3600.0 || !strings.Contains(fmt.Sprint(q["aggregates"]), "raw:true") {
+	if dimension(q) != "Traffic" || q["starting_time"] == nil || !strings.Contains(fmt.Sprint(q["aggregates"]), "raw:true") {
 		t.Errorf("wrong query: %v", q)
 	}
 
@@ -278,8 +288,16 @@ func TestQueryTimeSeries(t *testing.T) {
 	got = text(t, newServer(row("a", 1), row("b", 2)).callFlow(t, "kentik_query_timeseries", map[string]any{"topx": 1}))
 	checkAbsent(t, got, "| b |")
 
+	// Intervals without a point count as no traffic.
+	gap := row("a", 6e9, 0, 0, 2e9)
+	flow := gap["timeSeries"].(map[string]any)["both_bits_per_sec"].(map[string]any)
+	points := flow["flow"].([]any)
+	flow["flow"] = []any{points[0], points[3]}
+	got = text(t, newServer(gap).callFlow(t, "kentik_query_timeseries", map[string]any{"max_points": 2}))
+	checkContains(t, got, "| 2025-03-08 12:00:00 | 3.00 Gbps |", "| 2025-03-08 12:02:00 | 1.00 Gbps |")
+
 	s = newServer(row("a", 1))
-	s.callFlow(t, "kentik_query_timeseries", map[string]any{"starting_time": "2025-03-08 12:00:00", "ending_time": "2025-03-08 13:00:00"})
+	s.callFlow(t, "kentik_query_timeseries", map[string]any{"lookback_seconds": 0, "starting_time": "2025-03-08 12:00:00", "ending_time": "2025-03-08 13:00:00"})
 	if q := s.queries[0]; q["lookback_seconds"] != 0.0 || q["starting_time"] != "2025-03-08 12:00:00" || q["ending_time"] != "2025-03-08 13:00:00" {
 		t.Errorf("wrong query: %v", q)
 	}
@@ -340,6 +358,13 @@ func TestBGPMetrics(t *testing.T) {
 	checkContains(t, f.bodies[0], `"startTime":"2025-03-07T12:00:00Z"`, `"endTime":"2025-03-08T12:00:00Z"`,
 		`"target":{"afi":"AFI_IP4","safi":"SAFI_UNICAST","prefix":"192.0.2.0/24"}`)
 
+	checkContains(t, got, "Reachability at end")
+
+	one := &fakeKentik{responses: map[string]string{"POST " + bgpURL + "/metrics": `{"metrics":[{"nlri":{"prefix":"192.0.2.0/24"},"pathChanges":1}]}`}}
+	got = text(t, one.call(t, "kentik_get_bgp_metrics", map[string]any{"prefix": "192.0.2.0/24"}))
+	checkContains(t, got, "not enough data")
+	checkAbsent(t, got, "did not change")
+
 	f.call(t, "kentik_get_bgp_metrics", map[string]any{"prefix": "2001:db8::/32"})
 	checkContains(t, f.bodies[1], "AFI_IP6", "2001:db8::/32")
 
@@ -377,6 +402,9 @@ func TestBGPRoutes(t *testing.T) {
 		"2025-03-07T12:00:00Z": `{"routes":[` + strings.Join([]string{
 			route("1", 64500, "1 2 64500", "VALID"), route("2", 64500, "9 2 64500", "VALID"), route("4", 64500, "4 64500", "VALID")}, ",") + `]}`,
 		"2025-03-06T12:00:00Z": `{}`,
+		// The same routes of one vantage point in another order.
+		"2025-03-05T12:00:00Z": `{"routes":[` + route("1", 64500, "1 64500", "VALID") + "," + route("1", 64500, "2 64500", "VALID") + `]}`,
+		"2025-03-04T12:00:00Z": `{"routes":[` + route("1", 64500, "2 64500", "VALID") + "," + route("1", 64500, "1 64500", "VALID") + `]}`,
 	}
 	call := func(args map[string]any) *mcp.CallToolResult {
 		c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: b}})
@@ -399,6 +427,8 @@ func TestBGPRoutes(t *testing.T) {
 
 	args["time"], args["compare_time"] = "2025-03-07T12:00:00Z", "2025-03-06T12:00:00Z"
 	checkContains(t, text(t, call(args)), "New routes: 3")
+	args["time"], args["compare_time"] = "2025-03-05T12:00:00Z", "2025-03-04T12:00:00Z"
+	checkContains(t, text(t, call(args)), "None.")
 	args["compare_time"] = "2025-03-09T12:00:00Z"
 	if res := call(args); !res.IsError {
 		t.Error("no error for a later compare_time")

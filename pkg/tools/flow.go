@@ -15,6 +15,10 @@ import (
 // maxDepth is the most rows the Query API returns.
 const maxDepth = 250
 
+// ingestDelay is how long flows may take to show up in queries. The tools that
+// look at traffic over time leave out newer ones, as it would appear to drop.
+const ingestDelay = 5 * time.Minute
+
 // queryTimeFormat is the format of times in flow queries, which are in UTC.
 const queryTimeFormat = "2006-01-02 15:04:05"
 
@@ -94,8 +98,8 @@ func topX(client *kentik.Client, query map[string]interface{}) ([]flowRow, error
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, fmt.Errorf("parse query result: %w", err)
 	}
-	if len(resp.Results) == 0 {
-		return nil, nil
+	if len(resp.Results) == 0 { // not even empty ones
+		return nil, fmt.Errorf("unexpected query result: %.500s", data)
 	}
 	return resp.Results[0].Data, nil
 }

@@ -13,10 +13,6 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// ingestDelay is how long flows may take to show up in queries. Comparisons
-// leave out newer ones, as the traffic would appear to drop.
-const ingestDelay = 5 * time.Minute
-
 func registerChangeTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(mcp.NewTool("kentik_query_changes",
 		mcp.WithDescription("Find what changed: compare traffic in one time window with an earlier one, e.g. the last hour with the same hour a week ago. Shows the total change and the keys (ASNs, interfaces, ports, ...) that changed the most. Useful for explaining traffic spikes and drops. To compare bytes with flows instead, use kentik_query_compare."),
@@ -97,7 +93,7 @@ func queryChanges(client *kentik.Client, request mcp.CallToolRequest, devices st
 	get := func(end time.Time) (*period, error) {
 		p := &period{start: end.Add(-time.Duration(window) * time.Second), end: end, values: make(map[string]float64)}
 		// The rows do not include all traffic, so query the total as well.
-		for _, dims := range [][]string{dimensions, {"Traffic"}} {
+		for i, dims := range [][]string{dimensions, {"Traffic"}} {
 			query, err := flowQuery(request, devices, metric, dims, maxDepth)
 			if err != nil {
 				return nil, err
@@ -107,7 +103,7 @@ func queryChanges(client *kentik.Client, request mcp.CallToolRequest, devices st
 			if err != nil {
 				return nil, fmt.Errorf("query failed: %w", err)
 			}
-			if dims[0] == "Traffic" {
+			if i == 1 {
 				for _, r := range rows {
 					p.total += r.float(avg)
 				}
