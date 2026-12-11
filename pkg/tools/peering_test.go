@@ -75,7 +75,7 @@ func TestPeeringCandidates(t *testing.T) {
 	}
 	checkContains(t, got, "## Peering Candidates",
 		"Total transit traffic: 20.00 Gbps (10.00 Gbps in, 10.00 Gbps out)",
-		`| 1 | AS64502 Net\|64502,US | 3.00 Gbps | 2.00 Gbps | 5.00 Gbps | 25.00% | 1.5:1 | 5.00 Gbps | 50.0% | your peer, already peering |`,
+		`| 1 | AS64502 Net\|64502,US | 3.00 Gbps | 2.00 Gbps | 5.00 Gbps | 25.00% | 1.5:1 | 5.00 Gbps | 50.0% | your peer, partly reached over peering |`,
 		`| 2 | AS64503 Net\|64503,US | 4.00 Gbps | 0.00 bps | 4.00 Gbps | 20.00% | in only | 0.00 bps | 0.0% |  |`,
 		`| 3 | AS64504 Net\|64504,US | 100.00 Mbps | 1.00 Gbps | 1.10 Gbps | 5.50% | 1:10.0 | 0.00 bps | 0.0% | your provider |`,
 		"3 networks below: 10.10 Gbps (50.5%)",
@@ -85,7 +85,8 @@ func TestPeeringCandidates(t *testing.T) {
 		"not known to KMI",
 	)
 	// 64504 is not known to KMI either: that is a 404.
-	checkAbsent(t, got, "Note:", "AS64512", "AS4200000000", "AS0 ")
+	checkContains(t, got, "does not prove")
+	checkAbsent(t, got, "already peering", "Note:", "AS64512", "AS4200000000", "AS0 ")
 
 	if len(s.queries) != 5 {
 		t.Fatalf("%d queries", len(s.queries))
@@ -326,5 +327,124 @@ func TestPeeringContext(t *testing.T) {
 	}
 	if fmt.Sprint(s.queries[1]["filters_obj"]) == "" || strings.Contains(fmt.Sprint(s.queries[1]["filters_obj"]), "ix") {
 		t.Errorf("filters of the context: %v", s.queries[1]["filters_obj"])
+	}
+}
+
+// peeringExtras calls the tool, with other responses for anything but flow
+// queries and the devices to query.
+func peeringExtras(t *testing.T, args map[string]any, extra func(r *http.Request, s *flowServer) (int, string)) (string, *flowServer) {
+	t.Helper()
+	s := peeringServer()
+	listed := false
+	f := transport(func(r *http.Request) (int, string) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/topXdata"):
+			resp, err := s.RoundTrip(r)
+			if err != nil {
+				t.Error(err)
+				return 500, ""
+			}
+			b, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(b)
+		case r.Method == "GET" && !listed:
+			listed = true
+			return 200, bgpDevices
+		}
+		return extra(r, s)
+	})
+	res, err := f.call(t, t.Context(), peeringTool, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatal(text(t, res))
+	}
+	return text(t, res), s
+}
+
+func TestPeeringPrivateOwnASN(t *testing.T) {
+	got, _ := peeringExtras(t, map[string]any{"market_intelligence": false}, func(*http.Request, *flowServer) (int, string) {
+		return 200, strings.ReplaceAll(bgpDevices, "64500", "64512")
+	})
+	checkContains(t, got, "your own is not known", "your own network: 1.00 Gbps", "reserved: 3.00 Gbps")
+}
+
+// TestPeeringSlowExtras checks that the ranking does not wait for long for
+// requests that it does not need.
+func TestPeeringSlowExtras(t *testing.T) {
+	for name, extra := range map[string]func(r *http.Request, s *flowServer) (int, string){
+		"hanging": func(r *http.Request, s *flowServer) (int, string) {
+			<-r.Context().Done()
+			return 500, "late"
+		},
+		"rate limited": func(*http.Request, *flowServer) (int, string) { return 429, "slow down" },
+	} {
+		for _, args := range []map[string]any{nil, {"own_asns": "64500"}} {
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					got, s := peeringExtras(t, args, func(r *http.Request, s *flowServer) (int, string) {
+						if len(s.queries) != 5 {
+							t.Errorf("%s %s after %d flow queries", r.Method, r.URL, len(s.queries))
+						}
+						return extra(r, s)
+					})
+					checkContains(t, got, "| 1 | AS64502", "Intelligence is not or only partly available")
+					if args == nil {
+						checkContains(t, got, "Your ASNs could not be determined")
+					}
+					if d := time.Since(start); d > 20*time.Second || len(s.queries) != 5 {
+						t.Errorf("%d queries in %v", len(s.queries), d)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestPeeringManyOwnASNs(t *testing.T) {
+	s := peeringServer()
+	got := text(t, s.callFlow(t, peeringTool, map[string]any{"own_asns": "64496,64497,64498,64499,64500,64505,64506"}))
+	checkContains(t, got, "your provider", "Relationships of your AS64505, AS64506 were only checked")
+}
+
+// TestPeeringPool checks that a network that is missing in one direction at
+// first is not cut off because of that.
+func TestPeeringPool(t *testing.T) {
+	s := peeringServer()
+	s.rows = func(q map[string]any) []map[string]any {
+		switch fmt.Sprint(q["dimension"]) {
+		case "[AS_src]":
+			return []map[string]any{asRow("src", 64502, "", 3e9), asRow("src", 64503, "", 2e9)}
+		case "[AS_dst]":
+			return nil
+		case "[AS_src i_src_connect_type_name]":
+			return []map[string]any{asRow("src", 64502, "transit", 3e9), asRow("src", 64503, "transit", 2e9)}
+		case "[AS_dst i_dst_connect_type_name]":
+			return []map[string]any{asRow("dst", 64503, "transit", 2e9)}
+		}
+		return peeringRows(q)
+	}
+	got := text(t, s.callFlow(t, peeringTool, map[string]any{"limit": 1, "own_asns": "64500"}))
+	checkContains(t, got, "| 1 | AS64503 Net\\|64503,US | 2.00 Gbps | 2.00 Gbps | 4.00 Gbps", "1 networks with less traffic")
+	checkAbsent(t, got, "AS64502")
+
+	// The results must not be cut off at 250 rows.
+	s = peeringServer()
+	s.rows = func(q map[string]any) []map[string]any {
+		if fmt.Sprint(q["dimension"]) != "[AS_src]" {
+			return peeringRows(q)
+		}
+		var rows []map[string]any
+		for i := range 100 {
+			rows = append(rows, asRow("src", uint32(1000+i), "", 1e6))
+		}
+		return rows
+	}
+	s.callFlow(t, peeringTool, map[string]any{"own_asns": "64500"})
+	groups := s.queries[3]["filters_obj"].(map[string]any)["filterGroups"].([]any)
+	types, asns := groups[0].(map[string]any)["filters"].([]any), groups[1].(map[string]any)["filters"].([]any)
+	if n := len(types) * len(asns); n > 250 || len(asns) <= 50 {
+		t.Errorf("%d types, %d networks", len(types), len(asns))
 	}
 }

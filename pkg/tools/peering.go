@@ -18,9 +18,16 @@ import (
 )
 
 const (
-	// maxPeeringCandidates times the number of connectivity types that are
-	// looked at must not exceed maxDepth, so that no row is cut off.
 	maxPeeringCandidates = 50
+	// peeringPool is how many networks to get all traffic of, before the list
+	// is cut to the requested number. Times the number of connectivity types
+	// that are looked at, it must not exceed maxDepth, so that no row is cut
+	// off.
+	peeringPool = 62
+
+	// peeringExtrasTimeout limits the time for requests that the ranking does
+	// not depend on, as it would be lost if the MCP client gives up.
+	peeringExtrasTimeout = 20 * time.Second
 
 	// Kentik Market Intelligence (KMI) on the global market
 	kmiMarketPath = "/kmi/v202212/market/planet$earth"
@@ -28,6 +35,8 @@ const (
 	kmiRankings = 600
 	// kmiDetails is how many candidates to look up in KMI.
 	kmiDetails = 5
+	// kmiOwn is how many of the own ASNs to look up in KMI.
+	kmiOwn = 5
 )
 
 // peeringTypes are the connectivity types that count as peering.
@@ -35,7 +44,7 @@ var peeringTypes = []string{"free_pni", "paid_pni", "ix"}
 
 func registerPeeringTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(mcp.NewTool("kentik_peering_candidates",
-		mcp.WithDescription("Find networks worth peering with: rank ASNs by the traffic exchanged with them over transit, in both directions. Shows their share of all transit traffic, the in/out ratio, and how much of their traffic already goes over peering. Adds the rank, upstreams and relationship of the top networks from Kentik Market Intelligence. Needs interfaces to be classified as transit in Kentik."),
+		mcp.WithDescription("Find networks worth peering with: rank ASNs by the traffic exchanged with them over transit, in both directions. Shows their share of all transit traffic, the in/out ratio, and how much of their traffic already goes over peering, directly or via another peer. Adds the rank, upstreams and relationship of the top networks from Kentik Market Intelligence. Needs interfaces to be classified as transit in Kentik."),
 		mcp.WithNumber("lookback_seconds",
 			mcp.Description("Time range in seconds, from 3600 to 2678400 (31 days). Default: 86400 (1 day)"),
 		),
@@ -172,11 +181,8 @@ func (p *peeringReport) run(ctx context.Context) (string, error) {
 	if totalIn+totalOut == 0 {
 		return p.title() + "The devices have no traffic over transit in this time. This says nothing about peering if their interfaces to transit providers are not classified as \"transit\" in Kentik.\n", nil
 	}
-	if len(p.ownASNs) == 0 {
-		p.findOwnASNs(ctx)
-	}
 
-	candidates := make(map[uint32]*peeringCandidate)
+	networks := make(map[uint32]*peeringCandidate)
 	full := false // if there may be more networks than in candidates
 	var unknown, own float64
 	for _, d := range []direction{inbound, outbound} {
@@ -188,20 +194,17 @@ func (p *peeringReport) run(ctx context.Context) (string, error) {
 		for _, r := range rows {
 			bps := r.float("avg_bits_per_sec")
 			asn, name, ok := rowASN(r, d)
-			switch {
-			case !ok || !publicASN(asn):
+			if !ok {
 				unknown += bps
 				continue
-			case p.ownASNs[asn]:
-				own += bps
-				continue
-			case bps <= 0:
+			}
+			if bps <= 0 {
 				continue
 			}
-			c := candidates[asn]
+			c := networks[asn]
 			if c == nil {
 				c = &peeringCandidate{asn: asn, name: name, relations: make(map[string]bool)}
-				candidates[asn] = c
+				networks[asn] = c
 			}
 			if d == inbound {
 				c.in += bps
@@ -210,19 +213,44 @@ func (p *peeringReport) run(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	top := slices.SortedFunc(maps.Values(candidates), byTransit)
-	hidden := max(len(top)-p.limit, 0)
-	top = top[:len(top)-hidden]
-	if len(top) > 0 {
-		if err := p.addPeering(ctx, top); err != nil {
+	var pool []*peeringCandidate
+	for _, c := range slices.SortedFunc(maps.Values(networks), byTransit) {
+		if len(pool) < peeringPool && publicASN(c.asn) && !p.ownASNs[c.asn] {
+			pool = append(pool, c)
+		}
+	}
+	if len(pool) > 0 {
+		if err := p.addPeering(ctx, pool); err != nil {
 			return "", err
 		}
-		slices.SortFunc(top, byTransit)
 	}
+
+	// Optional requests come last, so that they neither delay the queries nor
+	// use up the time that these may wait for rate limits.
+	extras, cancel := context.WithTimeout(ctx, peeringExtrasTimeout)
+	defer cancel()
+	if len(p.ownASNs) == 0 {
+		p.findOwnASNs(extras)
+	}
+	hidden := 0
+	for _, c := range networks {
+		switch {
+		case p.ownASNs[c.asn]:
+			own += c.transit()
+		case !publicASN(c.asn):
+			unknown += c.transit()
+		default:
+			hidden++ // unless in top
+		}
+	}
+	top := slices.DeleteFunc(pool, func(c *peeringCandidate) bool { return p.ownASNs[c.asn] })
+	slices.SortFunc(top, byTransit)
+	top = top[:min(p.limit, len(top))]
+	hidden -= len(top)
 
 	var ranks map[uint32]uint32
 	if p.kmi && len(top) > 0 {
-		ranks = p.addMarketIntelligence(ctx, top)
+		ranks = p.addMarketIntelligence(extras, top)
 	}
 
 	total := totalIn + totalOut
@@ -419,29 +447,26 @@ func (p *peeringReport) findOwnASNs(ctx context.Context) {
 			p.ownASNs[uint32(asn)] = true
 		}
 	}
-	if len(p.ownASNs) == 0 {
-		p.note("The devices have no ASN in Kentik, so your own is not known. %s", hint)
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(p.ownASNs)), publicASN) {
+		p.note("The devices have no public ASN in Kentik, so your own is not known. %s", hint)
 	}
 }
 
 func writeCandidates(sb *strings.Builder, candidates []*peeringCandidate, total float64) {
-	sb.WriteString("| # | Network | Transit in | Transit out | Transit total | % of transit | In:out | Over peering | % of its traffic peered | Note |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---|\n")
+	sb.WriteString("| # | Network | Transit in | Transit out | Transit total | % of transit | In:out | Over peering | % over peering | Note |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---|\n")
 	for i, c := range candidates {
 		var notes []string
 		for _, r := range slices.Sorted(maps.Keys(c.relations)) {
 			notes = append(notes, "your "+r)
 		}
 		if c.peering() > 0 {
-			notes = append(notes, "already peering")
+			notes = append(notes, "partly reached over peering")
 		}
 		fmt.Fprintf(sb, "| %d | %s | %s | %s | %s | %.2f%% | %s | %s | %.1f%% | %s |\n", i+1, c.label(),
 			formatBitsPerSec(c.in), formatBitsPerSec(c.out), formatBitsPerSec(c.transit()), c.transit()/total*100, formatRatio(c.in, c.out),
 			formatBitsPerSec(c.peering()), c.peering()/(c.peering()+c.transit())*100, strings.Join(notes, ", "))
 	}
-	sb.WriteString("\nNetworks are the origin or destination of the traffic, so peering with one of their upstreams may serve several of them. Peering is free_pni, paid_pni and ix.\n")
-	if slices.ContainsFunc(candidates, func(c *peeringCandidate) bool { return c.peering() > 0 }) {
-		sb.WriteString("For networks that are already peering, look into why some traffic still uses transit, rather than set up a new peering.\n")
-	}
+	sb.WriteString("\nNetworks are the origin or destination of the traffic, so peering with one of their upstreams may serve several of them. Traffic over peering (free_pni, paid_pni and ix) reaches a network directly or via another peer, so it does not prove that there is a peering with that network.\n")
 }
 
 // formatRatio formats the ratio of inbound to outbound traffic.
@@ -504,10 +529,16 @@ func (p *peeringReport) addMarketIntelligence(ctx context.Context, candidates []
 	}
 
 	// The relationships of the own network are those with all candidates.
-	const maxOwn = 2
 	own := slices.Sorted(maps.Keys(p.ownASNs))
 	own = slices.DeleteFunc(own, func(asn uint32) bool { return !publicASN(asn) })
-	for _, asn := range own[:min(maxOwn, len(own))] {
+	if len(own) > kmiOwn {
+		var skipped []string
+		for _, asn := range own[kmiOwn:] {
+			skipped = append(skipped, fmt.Sprintf("AS%d", asn))
+		}
+		p.note("Relationships of your %s were only checked for the networks under market intelligence.", strings.Join(skipped, ", "))
+	}
+	for _, asn := range own[:min(kmiOwn, len(own))] {
 		n, err := p.kmiNetwork(ctx, asn)
 		if err != nil {
 			fail(err)
