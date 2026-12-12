@@ -98,10 +98,10 @@ func makeListAlertsHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if !request.GetBool("include_raw", false) {
 			show = nil
 		}
-		sb.WriteString("| Policy | State | Severity | Started | Dimension |\n|---|---|---|---|---|\n")
+		sb.WriteString("| Policy | State | Severity | Started | Dimension | Alert ID |\n|---|---|---|---|---|---|\n")
 		for i, a := range parsed {
 			if !ok[i] {
-				sb.WriteString("| unrecognized alert, see raw JSON | | | | |\n")
+				sb.WriteString("| unrecognized alert, see raw JSON | | | | | |\n")
 				if len(show) != len(alerts) {
 					show = append(show, alerts[i])
 				}
@@ -115,8 +115,8 @@ func makeListAlertsHandler(client *kentik.Client) server.ToolHandlerFunc {
 			if a.Acknowledgement.State == "ALERT_ACKNOWLEDGEMENT_REQUIRED" {
 				state += " (ackReq)"
 			}
-			sb.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s |\n", tableCell(policy), state,
-				enumLabel(a.Severity, "SEVERITY_"), a.StartTimeAt, tableCell(a.dimension())))
+			sb.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s | %s |\n", tableCell(policy), state,
+				enumLabel(a.Severity, "SEVERITY_"), a.StartTimeAt, tableCell(a.dimension()), tableCell(a.ID)))
 		}
 
 		if len(show) > 0 {
@@ -250,6 +250,7 @@ type alertSource struct {
 
 // alert holds the fields of a V6 alert that are summarized.
 type alert struct {
+	ID              string      `json:"id"`
 	Source          alertSource `json:"source"`
 	State           string      `json:"state"`
 	Severity        string      `json:"severity"`
@@ -258,37 +259,47 @@ type alert struct {
 		State string `json:"state"`
 	} `json:"acknowledgement"`
 	Flow struct {
-		Keys map[string]struct {
-			Device struct {
-				Name string `json:"name"`
-			} `json:"device"`
-			Interface struct {
-				Description string `json:"description"`
-				SNMPAlias   string `json:"snmpAlias"`
-			} `json:"interface"`
-			Site struct {
-				Name string `json:"name"`
-			} `json:"site"`
-			ExtendedValue string `json:"extendedValue"`
-		} `json:"alertKeyDetails"`
+		Keys map[string]alertKey `json:"alertKeyDetails"`
 	} `json:"flow"`
 	NMS struct {
 		GroupKey map[string]string `json:"groupKey"`
 	} `json:"nms"`
 }
 
+// alertKey holds the value of a dimension that a flow alert fired on.
+type alertKey struct {
+	Device struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"device"`
+	Interface struct {
+		SNMPID      string `json:"snmpId"`
+		Description string `json:"description"`
+		SNMPAlias   string `json:"snmpAlias"`
+	} `json:"interface"`
+	Site struct {
+		Name string `json:"name"`
+	} `json:"site"`
+	ExtendedValue string `json:"extendedValue"`
+}
+
+// String describes the value. It is empty if there are no details.
+func (k alertKey) String() string {
+	var details []string
+	for _, d := range []string{k.Device.Name, cmp.Or(k.Interface.Description, k.Interface.SNMPAlias), k.Site.Name, k.ExtendedValue} {
+		if d != "" && !slices.Contains(details, d) {
+			details = append(details, d)
+		}
+	}
+	return strings.Join(details, " / ")
+}
+
 // dimension describes what the alert fired on.
 func (a alert) dimension() string {
 	var parts []string
 	for k, v := range a.Flow.Keys {
-		var details []string
-		for _, d := range []string{v.Device.Name, cmp.Or(v.Interface.Description, v.Interface.SNMPAlias), v.Site.Name, v.ExtendedValue} {
-			if d != "" && !slices.Contains(details, d) {
-				details = append(details, d)
-			}
-		}
-		if len(details) > 0 {
-			k += "=" + strings.Join(details, " / ")
+		if value := v.String(); value != "" {
+			k += "=" + value
 		}
 		parts = append(parts, k)
 	}

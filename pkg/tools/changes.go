@@ -84,14 +84,8 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 	}
 
 	avg := "avg_" + flowMetrics[metric].rate
-	type period struct {
-		start, end time.Time
-		total      float64
-		values     map[string]float64
-		full       bool // if there may be more keys than in values
-	}
-	get := func(end time.Time) (*period, error) {
-		p := &period{start: end.Add(-time.Duration(window) * time.Second), end: end, values: make(map[string]float64)}
+	get := func(end time.Time) (*trafficPeriod, error) {
+		p := &trafficPeriod{start: end.Add(-time.Duration(window) * time.Second), end: end}
 		// The rows do not include all traffic, so query the total as well.
 		for i, dims := range [][]string{dimensions, {"Traffic"}} {
 			query, err := flowQuery(request, devices, metric, dims, maxDepth)
@@ -109,10 +103,7 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 				}
 				continue
 			}
-			p.full = len(rows) >= maxDepth
-			for _, r := range rows {
-				p.values[r.key()] += r.float(avg)
-			}
+			p.setRows(rows, avg)
 		}
 		return p, nil
 	}
@@ -125,15 +116,51 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 		return "", err
 	}
 
-	type change struct {
-		key       string
-		now, then float64
-		note      string
+	var sb strings.Builder
+	const minutes = "2006-01-02 15:04"
+	fmt.Fprintf(&sb, "## What Changed by %s (%s)\n\n", strings.Join(dimensions, ", "), metric)
+	fmt.Fprintf(&sb, "- Current: %s to %s UTC, avg %s\n", current.start.UTC().Format(minutes), current.end.UTC().Format(minutes), formatRate(current.total, metric))
+	fmt.Fprintf(&sb, "- Baseline: %s to %s UTC, avg %s\n", baseline.start.UTC().Format(minutes), baseline.end.UTC().Format(minutes), formatRate(baseline.total, metric))
+	fmt.Fprintf(&sb, "- **Total change: %s (%s)**\n\n", formatChange(current.total-baseline.total, metric), formatPercentChange(current.total, baseline.total))
+	if len(current.values)+len(baseline.values) == 0 {
+		sb.WriteString("No traffic in either window.\n")
+		return sb.String(), nil
 	}
-	var changes []change
-	partial := false
+	if len(current.values) == 0 || len(baseline.values) == 0 {
+		sb.WriteString("**One of the windows has no data, so this may not be a real change.**\n\n")
+	}
+	writeTrafficChanges(&sb, current, baseline, metric, limit)
+	return sb.String(), nil
+}
+
+// trafficPeriod is the traffic in a time window by key.
+type trafficPeriod struct {
+	start, end time.Time
+	total      float64
+	values     map[string]float64
+	full       bool // if there may be more keys than in values
+}
+
+// setRows sets the values from the rows of a query with maxDepth.
+func (p *trafficPeriod) setRows(rows []flowRow, aggregate string) {
+	p.full = len(rows) >= maxDepth
+	p.values = make(map[string]float64)
+	for _, r := range rows {
+		p.values[r.key()] += r.float(aggregate)
+	}
+}
+
+type trafficChange struct {
+	key       string
+	now, then float64
+	note      string
+}
+
+// trafficChanges returns the changes of all keys, largest first. It is
+// partial if the traffic of some keys is only known in one of the periods.
+func trafficChanges(current, baseline *trafficPeriod) (changes []trafficChange, partial bool) {
 	for key, v := range current.values {
-		c := change{key: key, now: v}
+		c := trafficChange{key: key, now: v}
 		then, ok := baseline.values[key]
 		c.then = then
 		switch {
@@ -149,13 +176,13 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 		if _, ok := current.values[key]; ok {
 			continue
 		}
-		c := change{key: key, then: v, note: "gone"}
+		c := trafficChange{key: key, then: v, note: "gone"}
 		if current.full {
 			c.note, partial = "not in current top", true
 		}
 		changes = append(changes, c)
 	}
-	slices.SortFunc(changes, func(a, b change) int {
+	slices.SortFunc(changes, func(a, b trafficChange) int {
 		da, db := math.Abs(a.now-a.then), math.Abs(b.now-b.then)
 		switch {
 		case da > db:
@@ -165,20 +192,12 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 		}
 		return strings.Compare(a.key, b.key)
 	})
+	return changes, partial
+}
 
-	var sb strings.Builder
-	const minutes = "2006-01-02 15:04"
-	fmt.Fprintf(&sb, "## What Changed by %s (%s)\n\n", strings.Join(dimensions, ", "), metric)
-	fmt.Fprintf(&sb, "- Current: %s to %s UTC, avg %s\n", current.start.UTC().Format(minutes), current.end.UTC().Format(minutes), formatRate(current.total, metric))
-	fmt.Fprintf(&sb, "- Baseline: %s to %s UTC, avg %s\n", baseline.start.UTC().Format(minutes), baseline.end.UTC().Format(minutes), formatRate(baseline.total, metric))
-	fmt.Fprintf(&sb, "- **Total change: %s (%s)**\n\n", formatChange(current.total-baseline.total, metric), formatPercentChange(current.total, baseline.total))
-	if len(changes) == 0 {
-		sb.WriteString("No traffic in either window.\n")
-		return sb.String(), nil
-	}
-	if len(current.values) == 0 || len(baseline.values) == 0 {
-		sb.WriteString("**One of the windows has no data, so this may not be a real change.**\n\n")
-	}
+// writeTrafficChanges writes a table of the largest changes.
+func writeTrafficChanges(sb *strings.Builder, current, baseline *trafficPeriod, metric string, limit int) {
+	changes, partial := trafficChanges(current, baseline)
 	sb.WriteString("| Key | Baseline | Current | Change | % | Note |\n|---|---:|---:|---:|---:|---|\n")
 	for _, c := range changes[:min(limit, len(changes))] {
 		then, now := formatRate(c.then, metric), formatRate(c.now, metric)
@@ -189,16 +208,15 @@ func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallTo
 		case "not in current top":
 			now, percent = "?", "?"
 		}
-		fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s |\n", truncate(c.key, 90), then, now,
+		fmt.Fprintf(sb, "| %s | %s | %s | %s | %s | %s |\n", truncate(c.key, 90), then, now,
 			formatChange(c.now-c.then, metric), percent, c.note)
 	}
 	if len(changes) > limit {
-		fmt.Fprintf(&sb, "\n%d smaller changes are not shown.\n", len(changes)-limit)
+		fmt.Fprintf(sb, "\n%d smaller changes are not shown.\n", len(changes)-limit)
 	}
 	if partial {
-		fmt.Fprintf(&sb, "\nOnly the top %d keys of each window are known. Changes of keys that are in one of them only (?) are upper bounds.\n", maxDepth)
+		fmt.Fprintf(sb, "\nOnly the top %d keys of each window are known. Changes of keys that are in one of them only (?) are upper bounds.\n", maxDepth)
 	}
-	return sb.String(), nil
 }
 
 func formatChange(v float64, metric string) string {

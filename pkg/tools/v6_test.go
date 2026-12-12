@@ -124,6 +124,7 @@ func TestRequests(t *testing.T) {
 		{"kentik_get_synthetic_test", map[string]any{"test_id": "../x"}, []string{"GET " + grpcHost + "/synthetics/v202309/tests/..%2Fx"}},
 		{"kentik_get_synthetic_agent", map[string]any{"agent_id": "../x"}, []string{"GET " + grpcHost + "/synthetics/v202309/agents/..%2Fx"}},
 		{"kentik_list_alerts", nil, []string{alertsURL}},
+		{"kentik_investigate_alert", map[string]any{"alert_id": "a/b"}, []string{"GET " + grpcHost + "/v202505/alerts/a%2Fb"}},
 
 		// Flow queries have no V6 API.
 		{"kentik_query_data", query, []string{devicesURL, topXURL}},
@@ -143,6 +144,7 @@ func TestRequests(t *testing.T) {
 			f.responses[devicesURL] = devicesJSON
 			f.responses[interfacesURL+"/9"] = `{"interface":{"id":"9","deviceId":"1"}}`
 			f.responses[labelsURL] = `{"labels":[{"id":"5"}]}`
+			f.responses["GET "+grpcHost+"/v202505/alerts/a%2Fb"] = `{"alert":{"id":"a/b"}}`
 			f.responses[topXURL] = topX
 
 			res := f.call(t, tt.tool, tt.args)
@@ -550,8 +552,8 @@ func TestListAlerts(t *testing.T) {
 	}}
 	got := text(t, f.call(t, "kentik_list_alerts", map[string]any{"status": "ackReq"}))
 	for _, want := range []string{
-		`| UDP \| flood (protect 42) | active (ackReq) | major | 2026-01-02T03:04:05Z | IP_dst=192.0.2.9, InterfaceID_src=edge1 / uplink, Port_dst |`,
-		"| device 43 | clear | minor |  | device_id=1, ifindex=7 |",
+		`| UDP \| flood (protect 42) | active (ackReq) | major | 2026-01-02T03:04:05Z | IP_dst=192.0.2.9, InterfaceID_src=edge1 / uplink, Port_dst | a |`,
+		"| device 43 | clear | minor |  | device_id=1, ifindex=7 | b |",
 		"| unrecognized alert, see raw JSON |",
 		`"id": "odd"`,
 	} {
