@@ -37,6 +37,7 @@ func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	registerLabelTools(s, client)
 	registerSiteTools(s, client)
 	registerUserTools(s, client)
+	registerAuditTools(s, client)
 	registerTagTools(s, client)
 	registerAIAdvisorTools(s, client)
 	registerDimensionTools(s)
