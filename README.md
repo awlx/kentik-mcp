@@ -17,6 +17,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_query_data` | Query flow data with convenience filters (connect type, port, ASN, IP), device label/site shortcuts, and auto-summarization |
 | `kentik_query_compare` | Compare traffic volume (bytes) vs flow rate (fps) side-by-side with skew analysis |
 | `kentik_query_toptalkers` | Quick top-talkers query by IP, ASN, port, country, or interface |
+| `kentik_peering_candidates` | Find networks to peer with, ranked by the traffic exchanged over transit |
 | `kentik_compare_sites` | Compare the same metric across multiple sites side-by-side |
 | `kentik_query_changes` | Find what changed: compare traffic with an earlier time window, e.g. a week ago |
 | `kentik_query_timeseries` | Query traffic over time, to see when a spike or drop started |
