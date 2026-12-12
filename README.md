@@ -42,6 +42,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 | `kentik_list_synthetic_agents` | List synthetic monitoring agents |
 | `kentik_get_synthetic_agent` | Get synthetic agent details |
 | `kentik_get_synthetic_trace` | Get traceroute data for a synthetic test |
+| `kentik_list_cloud_exports` | List the monitored cloud accounts (AWS, Azure, GCP, OCI) and their status |
 | `kentik_list_labels` | List device labels |
 | `kentik_get_label` | Get label details |
 | `kentik_list_sites` | List all sites |

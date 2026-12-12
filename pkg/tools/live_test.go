@@ -153,6 +153,9 @@ func TestLive(t *testing.T) {
 		call(t, "kentik_get_bgp_metrics", map[string]any{"prefix": prefix})
 		call(t, "kentik_get_bgp_routes", map[string]any{"prefix": prefix})
 	})
+	t.Run("cloud exports", func(t *testing.T) {
+		call(t, "kentik_list_cloud_exports", nil)
+	})
 	// Flow queries, of all devices. Run them all, as they can fail separately.
 	for tool, args := range map[string]map[string]any{
 		"kentik_query_data":             {"metric": "bytes", "dimension": "AS_dst"},
