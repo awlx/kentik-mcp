@@ -8,7 +8,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// RegisterAll registers every Kentik tool on the given MCP server.
+// RegisterAll registers every Kentik tool and prompt on the given MCP server.
 func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	// Requests of the same tool call wait for rate limits together, as the
 	// MCP client waits for all of them.
@@ -40,4 +40,5 @@ func RegisterAll(s *server.MCPServer, client *kentik.Client) {
 	registerAIAdvisorTools(s, client)
 	registerDimensionTools(s)
 	registerContextTools(s)
+	registerPrompts(s)
 }
