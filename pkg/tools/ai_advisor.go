@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -40,12 +41,12 @@ func makeAIAdvisorHandler(client *kentik.Client) server.ToolHandlerFunc {
 				"id":     sessionID,
 				"prompt": question,
 			}
-			data, err = client.V6("PUT", "/ai_advisor/v202511/chat", body)
+			data, err = client.V6(ctx, "PUT", "/ai_advisor/v202511/chat", body)
 		} else {
 			body := map[string]interface{}{
 				"prompt": question,
 			}
-			data, err = client.V6("POST", "/ai_advisor/v202511/chat", body)
+			data, err = client.V6(ctx, "POST", "/ai_advisor/v202511/chat", body)
 		}
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to create AI Advisor session: %v", err)), nil
@@ -60,17 +61,26 @@ func makeAIAdvisorHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 
 		// Poll for completion (max 90 seconds, 2-second intervals)
-		maxWait := 90 * time.Second
-		interval := 2 * time.Second
-		elapsed := time.Duration(0)
+		const maxWait = 90 * time.Second
+		const interval = 2 * time.Second
+		pollCtx, cancel := context.WithTimeout(ctx, maxWait)
+		defer cancel()
 
-		for elapsed < maxWait {
-			time.Sleep(interval)
-			elapsed += interval
+		for {
+			select {
+			case <-pollCtx.Done():
+			case <-time.After(interval):
+			}
+			if pollCtx.Err() != nil {
+				break
+			}
 
-			pollData, pollErr := client.V6("GET", fmt.Sprintf("/ai_advisor/v202511/chat/%s", resp.ID), nil)
+			pollData, pollErr := client.V6(pollCtx, "GET", "/ai_advisor/v202511/chat/"+url.PathEscape(resp.ID), nil)
 			if pollErr != nil {
-				return mcp.NewToolResultError(fmt.Sprintf("Failed to poll AI Advisor: %v", pollErr)), nil
+				if pollCtx.Err() != nil {
+					break
+				}
+				return mcp.NewToolResultError(fmt.Sprintf("Failed to poll AI Advisor: %v. Session ID: %s", pollErr, resp.ID)), nil
 			}
 
 			var pollResp struct {
@@ -110,6 +120,9 @@ func makeAIAdvisorHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 		}
 
+		if err := ctx.Err(); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("AI Advisor call was cancelled. Session ID: %s", resp.ID)), nil
+		}
 		return mcp.NewToolResultError(fmt.Sprintf(
 			"AI Advisor timed out after %v. Session ID: %s — you can retry by passing this session_id.",
 			maxWait, resp.ID,

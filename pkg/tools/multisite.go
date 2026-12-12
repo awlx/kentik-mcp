@@ -13,6 +13,7 @@ import (
 
 func registerMultiSiteTools(s *server.MCPServer, client *kentik.Client) {
 	compareSites := mcp.NewTool("kentik_compare_sites",
+		withContextName(),
 		mcp.WithDescription("Compare the same metric across multiple sites side-by-side. Runs the same query for each site and shows results in a comparison table. Useful for comparing traffic patterns, link utilization, or flow counts across different locations."),
 		mcp.WithString("sites",
 			mcp.Required(),
@@ -23,7 +24,7 @@ func registerMultiSiteTools(s *server.MCPServer, client *kentik.Client) {
 			mcp.Description("Dimension to query. E.g. 'i_dst_connect_type_name', 'Port_dst', 'AS_dst'."),
 		),
 		mcp.WithString("metric",
-			mcp.Description("Metric: 'bytes' (default) or 'fps'."),
+			mcp.Description("Metric: bytes (default), in_bytes, out_bytes, packets, in_packets, out_packets or fps"),
 		),
 		mcp.WithNumber("lookback_seconds",
 			mcp.Description("Time range. Default: 3600"),
@@ -39,7 +40,7 @@ func registerMultiSiteTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return withContext(contextFilters, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		sitesStr, err := request.RequireString("sites")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -49,9 +50,9 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
-		metric := "bytes"
-		if m, err := request.RequireString("metric"); err == nil && m != "" {
-			metric = m
+		metric, err := optionalChoice(request, "metric", "bytes", "in_bytes", "out_bytes", "packets", "in_packets", "out_packets", "fps")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
@@ -62,10 +63,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			topx = tx
 		}
 
-		outsort := "avg_bits_per_sec"
-		if metric == "fps" {
-			outsort = "avg_flows_per_sec"
-		}
+		outsort := "avg_" + flowMetrics[metric].rate
 
 		sites := strings.Split(sitesStr, ",")
 		for i := range sites {
@@ -86,7 +84,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			}
 
 			// Resolve devices for this site
-			devNames, warning, resolveErr := resolveDevicesBySite(client, site)
+			devNames, warning, resolveErr := resolveDevicesBySite(ctx, client, site)
 			if resolveErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Error: %v\n\n", site, resolveErr))
 				continue
@@ -124,7 +122,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 				},
 			}
 
-			data, queryErr := client.Query("/topXdata", body)
+			data, queryErr := client.Query(ctx, "/topXdata", body)
 			if queryErr != nil {
 				sb.WriteString(fmt.Sprintf("### %s — Query failed: %v\n\n", site, queryErr))
 				continue
@@ -143,12 +141,7 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 			entries := resp.Results[0].Data
 			sb.WriteString(fmt.Sprintf("### %s (%d devices)\n\n", site, len(devNames)))
 
-			// Detect value column
-			valKey := "avg_bits_per_sec"
-			if metric == "fps" {
-				valKey = "avg_flows_per_sec"
-			}
-
+			valKey := outsort
 			total := 0.0
 			for _, e := range entries {
 				if v, ok := e[valKey].(float64); ok {
@@ -178,5 +171,5 @@ func makeCompareSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 
 		return mcp.NewToolResultText(sb.String()), nil
-	}
+	})
 }

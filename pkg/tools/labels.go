@@ -30,7 +30,7 @@ func registerLabelTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListLabelsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", labelsPath, nil)
+		data, err := client.V6(ctx, "GET", labelsPath, nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list labels: %v", err)), nil
 		}
@@ -45,7 +45,7 @@ func makeGetLabelHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		// V6 has no endpoint for a single label, so find it in the list.
-		data, err := client.V6("GET", labelsPath, nil)
+		data, err := client.V6(ctx, "GET", labelsPath, nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get label: %v", err)), nil
 		}

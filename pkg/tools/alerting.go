@@ -64,7 +64,7 @@ func makeListAlertsHandler(client *kentik.Client) server.ToolHandlerFunc {
 			return mcp.NewToolResultError(fmt.Sprintf("limit must be between 1 and %d", maxAlerts)), nil
 		}
 
-		alerts, more, err := listAlerts(client, filters, limit)
+		alerts, more, err := listAlerts(ctx, client, filters, limit)
 		if err != nil && len(alerts) == 0 {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list alerts: %v", err)), nil
 		}
@@ -89,7 +89,7 @@ func makeListAlertsHandler(client *kentik.Client) server.ToolHandlerFunc {
 				sources = append(sources, parsed[i].Source)
 			}
 		}
-		policies, err := policyNames(client, sources)
+		policies, err := policyNames(ctx, client, sources)
 		if err != nil {
 			sb.WriteString(fmt.Sprintf("Policy names are unavailable: %v\n\n", err))
 		}
@@ -148,11 +148,11 @@ const (
 // listAlerts fetches up to limit alerts matching filters, newest first, and
 // reports whether there are more. If it fails after the first page, it returns
 // the alerts so far with the error.
-func listAlerts(client *kentik.Client, filters map[string]interface{}, limit int) (alerts []json.RawMessage, more bool, err error) {
+func listAlerts(ctx context.Context, client *kentik.Client, filters map[string]interface{}, limit int) (alerts []json.RawMessage, more bool, err error) {
 	seen := make(map[string]bool)
 	offset := 0
 	for range maxAlertPages {
-		data, err := client.V6("POST", "/v202505/alerts", map[string]interface{}{
+		data, err := client.V6(ctx, "POST", "/v202505/alerts", map[string]interface{}{
 			"pagination": map[string]int{"limit": alertPageSize, "offset": offset},
 			"sorting": map[string]interface{}{
 				"fields": []map[string]string{{"by": "BY_START_TIME", "order": "ORDER_DESCENDING"}},
@@ -212,14 +212,14 @@ func listAlerts(client *kentik.Client, filters map[string]interface{}, limit int
 }
 
 // policyNames looks up the names of alert policies.
-func policyNames(client *kentik.Client, sources []alertSource) (map[alertSource]string, error) {
+func policyNames(ctx context.Context, client *kentik.Client, sources []alertSource) (map[alertSource]string, error) {
 	names := make(map[alertSource]string)
 	sources = slices.DeleteFunc(sources, func(s alertSource) bool {
 		return s.ID == "" || s.PolicyType == "" || s.PolicyType == "POLICY_TYPE_UNSPECIFIED" ||
 			s.PolicyType == "POLICY_TYPE_INVALID_MAPPING" // deleted policy
 	})
 	for batch := range slices.Chunk(sources, 100) {
-		data, err := client.V6("POST", "/v202505/policies/list", map[string]interface{}{
+		data, err := client.V6(ctx, "POST", "/v202505/policies/list", map[string]interface{}{
 			"pagination": map[string]int{"limit": len(batch)},
 			"filters":    map[string]interface{}{"sources": batch},
 		})

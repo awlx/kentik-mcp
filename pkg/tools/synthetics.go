@@ -77,7 +77,7 @@ func registerSyntheticsTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListSyntheticTestsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", "/synthetics/v202309/tests", nil)
+		data, err := client.V6(ctx, "GET", "/synthetics/v202309/tests", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list synthetic tests: %v", err)), nil
 		}
@@ -91,7 +91,7 @@ func makeGetSyntheticTestHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", "/synthetics/v202309/tests/"+url.PathEscape(testID), nil)
+		data, err := client.V6(ctx, "GET", "/synthetics/v202309/tests/"+url.PathEscape(testID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic test: %v", err)), nil
 		}
@@ -128,7 +128,7 @@ func makeGetSyntheticResultsHandler(client *kentik.Client) server.ToolHandlerFun
 			"endTime":   endTime,
 		}
 
-		data, err := client.V6("POST", "/synthetics/v202309/results", body)
+		data, err := client.V6(ctx, "POST", "/synthetics/v202309/results", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic results: %v", err)), nil
 		}
@@ -138,7 +138,7 @@ func makeGetSyntheticResultsHandler(client *kentik.Client) server.ToolHandlerFun
 
 func makeListSyntheticAgentsHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", "/synthetics/v202309/agents", nil)
+		data, err := client.V6(ctx, "GET", "/synthetics/v202309/agents", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list synthetic agents: %v", err)), nil
 		}
@@ -152,7 +152,7 @@ func makeGetSyntheticAgentHandler(client *kentik.Client) server.ToolHandlerFunc 
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", "/synthetics/v202309/agents/"+url.PathEscape(agentID), nil)
+		data, err := client.V6(ctx, "GET", "/synthetics/v202309/agents/"+url.PathEscape(agentID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic agent: %v", err)), nil
 		}
@@ -181,7 +181,7 @@ func makeGetSyntheticTraceHandler(client *kentik.Client) server.ToolHandlerFunc 
 			"endTime":   endTime,
 		}
 
-		data, err := client.V6("POST", "/synthetics/v202309/trace", body)
+		data, err := client.V6(ctx, "POST", "/synthetics/v202309/trace", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get synthetic trace: %v", err)), nil
 		}

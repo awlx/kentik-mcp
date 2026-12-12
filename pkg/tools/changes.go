@@ -40,7 +40,7 @@ func registerChangeTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeQueryChangesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
-		text, err := queryChanges(client, request, devices)
+		text, err := queryChanges(ctx, client, request, devices)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -48,7 +48,7 @@ func makeQueryChangesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	})
 }
 
-func queryChanges(client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
+func queryChanges(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
 	const year = 366 * 86400
 	dimensions, err := requestedDimensions(request, "")
 	if err != nil {
@@ -99,7 +99,7 @@ func queryChanges(client *kentik.Client, request mcp.CallToolRequest, devices st
 				return nil, err
 			}
 			setWindow(query, p.start, p.end)
-			rows, err := topX(client, query)
+			rows, err := topX(ctx, client, query)
 			if err != nil {
 				return nil, fmt.Errorf("query failed: %w", err)
 			}

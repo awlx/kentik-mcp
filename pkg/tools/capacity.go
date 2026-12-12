@@ -20,6 +20,7 @@ const capacityPlanPath = "/capacity_plan/v202212/capacity_plan"
 
 func registerCapacityPlanTools(s *server.MCPServer, client *kentik.Client) {
 	capacityPlan := mcp.NewTool("kentik_capacity_plan",
+		withContextName(),
 		mcp.WithDescription("Find links that approach capacity. Shows the utilization of each interface as a percentage of its speed, in both directions, with the busiest first. Works without capacity plans in Kentik; for those, see kentik_list_capacity_plans."),
 		mcp.WithString("device_name",
 			mcp.Description("Comma-delimited device names."),
@@ -57,7 +58,7 @@ func registerCapacityPlanTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListCapacityPlansHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", capacityPlanPath+"/summary", nil)
+		data, err := client.V6(ctx, "GET", capacityPlanPath+"/summary", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list capacity plans: %v", err)), nil
 		}
@@ -74,7 +75,7 @@ func makeGetCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if id == "summary" {
 			return mcp.NewToolResultError(`argument "plan_id" is not a valid ID`), nil
 		}
-		data, err := client.V6("GET", capacityPlanPath+"/"+url.PathEscape(id), nil)
+		data, err := client.V6(ctx, "GET", capacityPlanPath+"/"+url.PathEscape(id), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get capacity plan: %v", err)), nil
 		}
@@ -83,13 +84,13 @@ func makeGetCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
 }
 
 func makeCapacityPlanHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
-		text, err := capacityReport(client, request, devices)
+	return withContext(contextDevices, withRequestedDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
+		text, err := capacityReport(ctx, client, request, devices)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(text), nil
-	})
+	}))
 }
 
 // interfaceID identifies an interface by its device and SNMP IDs.
@@ -105,8 +106,8 @@ type interfaceInfo struct {
 
 // listInterfaces fetches all interfaces. The warning is set if Kentik could
 // not return some of them.
-func listInterfaces(client *kentik.Client) (interfaces map[interfaceID]interfaceInfo, warning string, err error) {
-	data, err := client.V6("GET", interfacesPath, nil)
+func listInterfaces(ctx context.Context, client *kentik.Client) (interfaces map[interfaceID]interfaceInfo, warning string, err error) {
+	data, err := client.V6(ctx, "GET", interfacesPath, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -150,7 +151,7 @@ type linkUsage struct {
 	percent float64 // the higher utilization of both directions
 }
 
-func capacityReport(client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
+func capacityReport(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest, devices string) (string, error) {
 	lookback, err := optionalInt(request, "lookback_seconds", 3600, 60, 366*86400)
 	if err != nil {
 		return "", err
@@ -182,7 +183,7 @@ func capacityReport(client *kentik.Client, request mcp.CallToolRequest, devices 
 		}
 		query["lookback_seconds"] = lookback
 		query["outsort"] = aggregate
-		rows, err := topX(client, query)
+		rows, err := topX(ctx, client, query)
 		if err != nil {
 			return "", fmt.Errorf("query failed: %w", err)
 		}
@@ -207,7 +208,7 @@ func capacityReport(client *kentik.Client, request mcp.CallToolRequest, devices 
 		}
 	}
 
-	interfaces, warning, err := listInterfaces(client)
+	interfaces, warning, err := listInterfaces(ctx, client)
 	if err != nil {
 		if threshold > 0 {
 			return "", fmt.Errorf("cannot apply utilization_threshold, as getting interface speeds failed: %w", err)

@@ -173,6 +173,15 @@ Once connected, you can ask your LLM things like:
 - "Ask Kentik AI: How are my devices doing?"
 - "Which sites have the most devices?"
 
+## Saved Contexts
+
+To reuse a set of devices and filters, save it with `kentik_save_context`, and pass its name as `context_name` to the query tools:
+
+- "Save a context called 'transit' for the border devices and transit links"
+- "Show the top destination ASNs in the transit context"
+
+Other arguments override those of the context. Selecting devices in any way replaces its devices. `kentik_capacity_plan` and `kentik_get_interface_counters` only apply its devices, and `kentik_compare_sites` only its filters.
+
 ## API Coverage
 
 This MCP server covers:
@@ -196,6 +205,8 @@ Kentik applies rate limits per customer. Key limits:
 | Hourly limit | 3,750 | 1,500 |
 
 AI Advisor has additional limits: 4 requests/min for create/update, 60 requests/min for polling.
+
+If Kentik rejects a request because of a rate limit, the server waits and retries it. It waits for up to 30 seconds per tool call, and fails right away if Kentik asks to wait for longer.
 
 ## Releasing
 

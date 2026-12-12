@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/awlx/kentik-mcp/pkg/kentik"
@@ -651,42 +652,44 @@ func TestListAlertsPaging(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &alertPages{pageSize: tt.pageSize, pagination: tt.pagination, failFrom: tt.failFrom}
-			for i := range tt.alerts {
-				p.ids = append(p.ids, fmt.Sprint(i))
-			}
-			if tt.dropAfterFirst {
-				p.afterPage = func(p *alertPages) {
-					if p.requests == 1 {
-						p.ids = p.ids[5:]
+			synctest.Test(t, func(t *testing.T) { // to not wait for retries
+				p := &alertPages{pageSize: tt.pageSize, pagination: tt.pagination, failFrom: tt.failFrom}
+				for i := range tt.alerts {
+					p.ids = append(p.ids, fmt.Sprint(i))
+				}
+				if tt.dropAfterFirst {
+					p.afterPage = func(p *alertPages) {
+						if p.requests == 1 {
+							p.ids = p.ids[5:]
+						}
 					}
 				}
-			}
-			c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}})
-			var req mcp.CallToolRequest
-			req.Params.Name = "kentik_list_alerts"
-			if tt.limit != 0 {
-				req.Params.Arguments = map[string]any{"limit": tt.limit}
-			}
-			res, err := c.CallTool(t.Context(), req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := text(t, res)
-			if !strings.Contains(got, fmt.Sprintf("## Alerts (%d)", tt.want)) {
-				t.Errorf("want %d alerts, got:\n%.200s", tt.want, got)
-			}
-			for i := range tt.want {
-				if n := strings.Count(got, fmt.Sprintf("key-%d-", i)); n != 1 {
-					t.Errorf("alert %d shown %d times", i, n)
+				c := connectWith(t, kentik.Config{HTTPClient: &http.Client{Transport: p}})
+				var req mcp.CallToolRequest
+				req.Params.Name = "kentik_list_alerts"
+				if tt.limit != 0 {
+					req.Params.Arguments = map[string]any{"limit": tt.limit}
 				}
-			}
-			if more := strings.Contains(got, "There are more alerts"); more != tt.wantMore {
-				t.Errorf("more alerts reported: %t, want %t", more, tt.wantMore)
-			}
-			if failed := strings.Contains(got, "some alerts are missing"); failed != tt.wantError {
-				t.Errorf("missing alerts reported: %t, want %t", failed, tt.wantError)
-			}
+				res, err := c.CallTool(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := text(t, res)
+				if !strings.Contains(got, fmt.Sprintf("## Alerts (%d)", tt.want)) {
+					t.Errorf("want %d alerts, got:\n%.200s", tt.want, got)
+				}
+				for i := range tt.want {
+					if n := strings.Count(got, fmt.Sprintf("key-%d-", i)); n != 1 {
+						t.Errorf("alert %d shown %d times", i, n)
+					}
+				}
+				if more := strings.Contains(got, "There are more alerts"); more != tt.wantMore {
+					t.Errorf("more alerts reported: %t, want %t", more, tt.wantMore)
+				}
+				if failed := strings.Contains(got, "some alerts are missing"); failed != tt.wantError {
+					t.Errorf("missing alerts reported: %t, want %t", failed, tt.wantError)
+				}
+			})
 		})
 	}
 }
@@ -694,8 +697,8 @@ func TestListAlertsPaging(t *testing.T) {
 func TestEURegion(t *testing.T) {
 	f := &fakeKentik{}
 	client := kentik.NewClient(kentik.Config{Region: "eu", HTTPClient: &http.Client{Transport: f}})
-	_, _ = client.V6("GET", "/x", nil)
-	_, _ = client.Query("/y", nil)
+	_, _ = client.V6(t.Context(), "GET", "/x", nil)
+	_, _ = client.Query(t.Context(), "/y", nil)
 	for i, want := range []string{"grpc.api.kentik.eu", "api.kentik.eu"} {
 		u, err := url.Parse(strings.Fields(f.requests[i])[1])
 		if err != nil || u.Host != want {

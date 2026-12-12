@@ -28,7 +28,7 @@ func registerSiteTools(s *server.MCPServer, client *kentik.Client) {
 
 func makeListSitesHandler(client *kentik.Client) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := client.V6("GET", "/site/v202509/sites", nil)
+		data, err := client.V6(ctx, "GET", "/site/v202509/sites", nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to list sites: %v", err)), nil
 		}
@@ -42,7 +42,7 @@ func makeGetSiteHandler(client *kentik.Client) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		data, err := client.V6("GET", "/site/v202509/sites/"+url.PathEscape(siteID), nil)
+		data, err := client.V6(ctx, "GET", "/site/v202509/sites/"+url.PathEscape(siteID), nil)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get site: %v", err)), nil
 		}

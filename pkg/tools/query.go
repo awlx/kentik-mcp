@@ -16,6 +16,7 @@ import (
 
 func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 	queryData := mcp.NewTool("kentik_query_data",
+		withContextName(),
 		mcp.WithDescription("Query Kentik network flow data (topX). Returns JSON results with traffic metrics grouped by dimensions. Includes a human-readable summary table. Use lookback_seconds for relative time or starting_time/ending_time for absolute ranges."),
 		mcp.WithString("metric",
 			mcp.Required(),
@@ -99,6 +100,7 @@ func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 
 	// Compare tool: runs bytes + fps queries in parallel and shows skew
 	queryCompare := mcp.NewTool("kentik_query_compare",
+		withContextName(),
 		mcp.WithDescription("Compare traffic volume (bytes) vs flow rate (fps) for the same dimension and filters. Returns a combined table showing traffic %, flow %, and skew per row. Useful for identifying flow-heavy vs volume-heavy dimensions. Note: fps = flows per second (L3/L4 flow records), not HTTP requests."),
 		mcp.WithString("dimension",
 			mcp.Required(),
@@ -147,6 +149,7 @@ func registerQueryTools(s *server.MCPServer, client *kentik.Client) {
 	s.AddTool(queryCompare, makeQueryCompareHandler(client))
 
 	queryURL := mcp.NewTool("kentik_query_url",
+		withContextName(),
 		mcp.WithDescription("Generate a Kentik portal URL with Data Explorer configured for the given query parameters. Returns a URL that opens directly in the Kentik portal."),
 		mcp.WithString("metric",
 			mcp.Required(),
@@ -209,17 +212,11 @@ func buildQueryObject(request mcp.CallToolRequest) (map[string]interface{}, erro
 	}
 
 	if outsort == "" {
-		switch metric {
-		case "bytes", "in_bytes", "out_bytes":
-			outsort = "avg_bits_per_sec"
-		case "packets", "in_packets", "out_packets":
-			outsort = "avg_pkts_per_sec"
-		case "fps":
-			outsort = "avg_flows_per_sec"
-		case "unique_src_ip", "unique_dst_ip":
+		outsort = "avg_bits_per_sec"
+		if m, ok := flowMetrics[metric]; ok {
+			outsort = "avg_" + m.rate
+		} else if metric == "unique_src_ip" || metric == "unique_dst_ip" {
 			outsort = "max_ips"
-		default:
-			outsort = "avg_bits_per_sec"
 		}
 	}
 
@@ -366,7 +363,7 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.Query("/topXdata", body)
+		data, err := client.Query(ctx, "/topXdata", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to query data: %v", err)), nil
 		}
@@ -378,10 +375,15 @@ func makeQueryDataHandler(client *kentik.Client) server.ToolHandlerFunc {
 
 // withDevices determines the devices to query from the request, and passes
 // them to h as comma-separated names. If the request does not name any, these
-// are all active devices.
+// are all active devices. The request includes the parameters of the saved
+// context that it names, if any.
 func withDevices(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
+	return withContext(contextDevices|contextFilters, withRequestedDevices(client, h))
+}
+
+func withRequestedDevices(client *kentik.Client, h func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		devices, warning, err := requestedDevices(client, request)
+		devices, warning, err := requestedDevices(ctx, client, request)
 		if err != nil {
 			return addWarning(mcp.NewToolResultError(err.Error()), warning), nil
 		}
@@ -401,7 +403,7 @@ func selectDevices(query map[string]interface{}, devices string) {
 	query["device_name"] = devices
 }
 
-func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
+func requestedDevices(ctx context.Context, client *kentik.Client, request mcp.CallToolRequest) (devices, warning string, err error) {
 	values := make(map[string]string)
 	for _, key := range []string{"site_name", "device_label", "device_name"} {
 		if values[key], err = optionalString(request, key); err != nil {
@@ -411,7 +413,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 
 	for _, r := range []struct {
 		key     string
-		resolve func(*kentik.Client, string) ([]string, string, error)
+		resolve func(context.Context, *kentik.Client, string) ([]string, string, error)
 	}{
 		{"site_name", resolveDevicesBySite},
 		{"device_label", resolveDevicesByLabel},
@@ -420,7 +422,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 		if value == "" {
 			continue
 		}
-		names, warning, err := r.resolve(client, value)
+		names, warning, err := r.resolve(ctx, client, value)
 		if err != nil {
 			return "", warning, fmt.Errorf("failed to resolve %s '%s': %w", r.key, value, err)
 		}
@@ -442,7 +444,7 @@ func requestedDevices(client *kentik.Client, request mcp.CallToolRequest) (devic
 			return "", "", errors.New("all_selected is false, but no devices were given")
 		}
 	}
-	names, warning, err := resolveDevices(client, func(device) bool { return true })
+	names, warning, err := resolveDevices(ctx, client, func(device) bool { return true })
 	if err != nil {
 		return "", warning, fmt.Errorf("failed to find devices to query: %w", err)
 	}
@@ -475,17 +477,17 @@ func optionalFilter(request mcp.CallToolRequest, key string) (string, error) {
 }
 
 // resolveDevicesBySite returns the names of active devices matching the site.
-func resolveDevicesBySite(client *kentik.Client, siteName string) (names []string, warning string, err error) {
+func resolveDevicesBySite(ctx context.Context, client *kentik.Client, siteName string) (names []string, warning string, err error) {
 	siteName = strings.ToLower(siteName)
-	return resolveDevices(client, func(d device) bool {
+	return resolveDevices(ctx, client, func(d device) bool {
 		return strings.Contains(strings.ToLower(d.Site.Name), siteName)
 	})
 }
 
 // resolveDevicesByLabel returns the names of active devices matching the label.
-func resolveDevicesByLabel(client *kentik.Client, label string) (names []string, warning string, err error) {
+func resolveDevicesByLabel(ctx context.Context, client *kentik.Client, label string) (names []string, warning string, err error) {
 	label = strings.ToLower(label)
-	return resolveDevices(client, func(d device) bool {
+	return resolveDevices(ctx, client, func(d device) bool {
 		for _, l := range d.Labels {
 			if strings.Contains(strings.ToLower(l.Name), label) {
 				return true
@@ -495,8 +497,8 @@ func resolveDevicesByLabel(client *kentik.Client, label string) (names []string,
 	})
 }
 
-func resolveDevices(client *kentik.Client, match func(device) bool) (names []string, warning string, err error) {
-	devices, warning, err := listDevices(client)
+func resolveDevices(ctx context.Context, client *kentik.Client, match func(device) bool) (names []string, warning string, err error) {
+	devices, warning, err := listDevices(ctx, client)
 	if err != nil {
 		return nil, "", err
 	}
@@ -542,11 +544,11 @@ func makeQueryCompareHandler(client *kentik.Client) server.ToolHandlerFunc {
 		}
 
 		// Run both queries
-		bytesData, err := client.Query("/topXdata", mkBody(bytesQuery))
+		bytesData, err := client.Query(ctx, "/topXdata", mkBody(bytesQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Bytes query failed: %v", err)), nil
 		}
-		fpsData, err := client.Query("/topXdata", mkBody(fpsQuery))
+		fpsData, err := client.Query(ctx, "/topXdata", mkBody(fpsQuery))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("FPS query failed: %v", err)), nil
 		}
@@ -748,28 +750,23 @@ func summarizeQueryResults(data json.RawMessage, query map[string]interface{}) s
 	}
 
 	var preferredCols []colDef
-	switch {
-	case metric == "fps":
-		preferredCols = []colDef{
-			{"avg_flows_per_sec", "Avg FPS"},
-			{"p95th_flows_per_sec", "P95 FPS"},
-			{"max_flows_per_sec", "Max FPS"},
+	if metric == "unique_src_ip" || metric == "unique_dst_ip" {
+		preferredCols = []colDef{{"max_ips", "Max IPs"}}
+	} else {
+		m, ok := flowMetrics[metric]
+		if !ok {
+			m = flowMetrics["bytes"]
 		}
-	case strings.Contains(metric, "packets"):
-		preferredCols = []colDef{
-			{"avg_pkts_per_sec", "Avg PPS"},
-			{"p95th_pkts_per_sec", "P95 PPS"},
-			{"max_pkts_per_sec", "Max PPS"},
+		unit := "bps"
+		if metric == "fps" {
+			unit = "FPS"
+		} else if strings.Contains(metric, "packets") {
+			unit = "PPS"
 		}
-	case metric == "unique_src_ip" || metric == "unique_dst_ip":
 		preferredCols = []colDef{
-			{"max_ips", "Max IPs"},
-		}
-	default: // bytes and variants
-		preferredCols = []colDef{
-			{"avg_bits_per_sec", "Avg bps"},
-			{"p95th_bits_per_sec", "P95 bps"},
-			{"max_bits_per_sec", "Max bps"},
+			{"avg_" + m.rate, "Avg " + unit},
+			{"p95th_" + m.rate, "P95 " + unit},
+			{"max_" + m.rate, "Max " + unit},
 		}
 	}
 
@@ -914,7 +911,7 @@ func makeQueryURLHandler(client *kentik.Client) server.ToolHandlerFunc {
 			},
 		}
 
-		data, err := client.Query("/url", body)
+		data, err := client.Query(ctx, "/url", body)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to get query URL: %v", err)), nil
 		}

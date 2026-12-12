@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,8 +82,8 @@ func (r flowRow) float(name string) float64 {
 }
 
 // topX runs a flow query.
-func topX(client *kentik.Client, query map[string]interface{}) ([]flowRow, error) {
-	data, err := client.Query("/topXdata", map[string]interface{}{
+func topX(ctx context.Context, client *kentik.Client, query map[string]interface{}) ([]flowRow, error) {
+	data, err := client.Query(ctx, "/topXdata", map[string]interface{}{
 		"queries": []map[string]interface{}{
 			{"query": query, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 		},
@@ -184,6 +185,7 @@ func truncate(s string, n int) string {
 // withQueryFilters adds the arguments that select devices and filter flows.
 func withQueryFilters() mcp.ToolOption {
 	options := []mcp.ToolOption{
+		withContextName(),
 		mcp.WithString("device_name", mcp.Description("Comma-delimited list of device names to query. Default: all active devices.")),
 		mcp.WithString("site_name", mcp.Description("Auto-resolve devices by site name. Overrides device_name.")),
 		mcp.WithString("device_label", mcp.Description("Auto-resolve devices by label. Overrides device_name.")),

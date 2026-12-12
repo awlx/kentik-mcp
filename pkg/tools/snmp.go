@@ -14,6 +14,7 @@ import (
 func registerSNMPTools(s *server.MCPServer, client *kentik.Client) {
 	// Query interface utilization by SNMP counters
 	queryInterfaceTraffic := mcp.NewTool("kentik_get_interface_counters",
+		withContextName(),
 		mcp.WithDescription("Query per-interface bandwidth utilization for specific devices. Uses flow data aggregated by interface to show per-link throughput. Useful for peering link utilization, transit capacity, and identifying hot interfaces. Filter by interface description to find specific link types."),
 		mcp.WithString("device_name",
 			mcp.Description("Comma-delimited list of device names to query."),
@@ -41,7 +42,7 @@ func registerSNMPTools(s *server.MCPServer, client *kentik.Client) {
 }
 
 func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerFunc {
-	return withDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
+	return withContext(contextDevices, withRequestedDevices(client, func(ctx context.Context, request mcp.CallToolRequest, devices string) (*mcp.CallToolResult, error) {
 		lookback := 3600.0
 		if lb, err := request.RequireFloat("lookback_seconds"); err == nil {
 			lookback = lb
@@ -102,7 +103,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.Query("/topXdata", body)
+			data, err := client.Query(ctx, "/topXdata", body)
 			results = append(results, queryResult{"Egress (out)", data, err})
 		}
 
@@ -113,7 +114,7 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 					{"query": q, "bucket": "Left +Y Axis", "bucketIndex": 0, "isOverlay": false},
 				},
 			}
-			data, err := client.Query("/topXdata", body)
+			data, err := client.Query(ctx, "/topXdata", body)
 			results = append(results, queryResult{"Ingress (in)", data, err})
 		}
 
@@ -174,5 +175,5 @@ func makeQueryInterfaceTrafficHandler(client *kentik.Client) server.ToolHandlerF
 		}
 
 		return mcp.NewToolResultText(sb.String()), nil
-	})
+	}))
 }
