@@ -63,6 +63,16 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that p
 
 ## Installation
 
+### Install with Homebrew
+
+On macOS and Linux:
+
+```bash
+brew install fjaeckel/tap/kentik-mcp
+```
+
+`brew upgrade kentik-mcp` updates it to the latest release.
+
 ### Download a binary
 
 Grab the archive for your platform from the [latest release](https://github.com/awlx/kentik-mcp/releases/latest), extract it, and put `kentik-mcp` somewhere on your `PATH`:
