@@ -36,6 +36,31 @@ archives:
       - LICENSE
       - README.md
 
+# Publishes a cask to the tap, so `brew install fjaeckel/tap/kentik-mcp` works.
+# The release job pushes with a deploy key of the tap repository.
+homebrew_casks:
+  - repository:
+      owner: fjaeckel
+      name: homebrew-tap
+      branch: main
+      git:
+        url: git@github.com:fjaeckel/homebrew-tap.git
+        private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
+    homepage: https://github.com/awlx/kentik-mcp
+    description: MCP server for the Kentik network observability platform
+    binaries: [kentik-mcp]
+    commit_author:
+      name: kentik-mcp release
+      email: noreply@github.com
+    commit_msg_template: "Update kentik-mcp to {{ .Tag }}"
+    hooks:
+      post:
+        # The binaries are not notarized, so macOS would refuse to run them.
+        install_steps: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/kentik-mcp"]
+          end
+
 checksum:
   name_template: checksums.txt
 
